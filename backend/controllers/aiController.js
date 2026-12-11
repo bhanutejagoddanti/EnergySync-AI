@@ -4,7 +4,7 @@ const { generateEnergyInsights, chatWithAi, generateOptimizationAdvice } = requi
  * POST /api/ai/chat
  * Body: { message, currentPower, equipment }
  */
-export const chat = async (req, res) => {
+const chat = async (req, res) => {
     try {
         const { message, currentPower, equipment } = req.body;
 
@@ -29,7 +29,7 @@ export const chat = async (req, res) => {
  * GET /api/ai/insight?currentPower=1.5
  * Query: currentPower, equipment (JSON string)
  */
-export const insight = async (req, res) => {
+const insight = async (req, res) => {
     try {
         const { currentPower } = req.query;
         // equipment passed from frontend context as JSON string
