@@ -1,42 +1,45 @@
 const Equipment = require('./models/Equipment');
-const { handleStatusChange } = require('./controllers/equipmentController');
+const { setDeviceState } = require('./services/deviceService');
 
-const startScheduler = () => {
-    console.log('⏰ Equipment Scheduler started...');
+let timer = null;
+let lastMinute = null;
 
-    // Run every minute
-    setInterval(async () => {
+const hhmm = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+
+/**
+ * Executes device schedules. schedule.time switches a device ON,
+ * schedule.offTime switches it OFF; non-repeating schedules disable themselves.
+ */
+const runDue = async (now = new Date()) => {
+    const current = hhmm(now);
+    if (current === lastMinute) return;
+    lastMinute = current;
+
+    const due = await Equipment.find({
+        'schedule.enabled': true,
+        $or: [{ 'schedule.time': current }, { 'schedule.offTime': current }],
+    });
+
+    for (const eq of due) {
+        const s = eq.schedule?.toObject ? eq.schedule.toObject() : { ...eq.schedule };
+        const turnOn = s.time === current;
+        const finished = !s.repeat && (turnOn ? !s.offTime : true);
         try {
-            const now = new Date();
-            const currentTime = now.getHours().toString().padStart(2, '0') + ':' +
-                now.getMinutes().toString().padStart(2, '0');
-
-            // Find enabled schedules matching current time
-            const scheduledEquipment = await Equipment.find({
-                'schedule.enabled': true,
-                'schedule.time': currentTime
+            await setDeviceState(eq, { status: turnOn, ...(finished ? { schedule: { ...s, enabled: false } } : {}) }, {
+                source: 'scheduler', detail: `Scheduled ${turnOn ? 'start' : 'stop'} at ${current}`,
             });
-
-            if (scheduledEquipment.length > 0) {
-                console.log(`🎯 Found ${scheduledEquipment.length} scheduled tasks for ${currentTime}`);
-
-                for (const eq of scheduledEquipment) {
-                    // Turn equipment ON and track usage
-                    await handleStatusChange(eq.id, true);
-
-                    // Disable schedule after execution
-                    await Equipment.findOneAndUpdate(
-                        { id: eq.id },
-                        { $set: { 'schedule.enabled': false } }
-                    );
-
-                    console.log(`✅ [Schedule] ${eq.name} turned ON and usage tracking started.`);
-                }
-            }
-        } catch (error) {
-            console.error('❌ Scheduler Error:', error);
+            console.log(`⏰ Scheduler: ${eq.name} -> ${turnOn ? 'ON' : 'OFF'}`);
+        } catch (e) {
+            console.error(`Scheduler failed for ${eq.name}:`, e.message);
         }
-    }, 60000); // Check every 60 seconds
+    }
 };
 
-module.exports = { startScheduler };
+const startScheduler = () => {
+    if (timer) return;
+    console.log('⏰ Equipment scheduler started (checks every 20 s)');
+    timer = setInterval(() => runDue().catch((e) => console.error('Scheduler error:', e.message)), 20_000);
+};
+const stopScheduler = () => { clearInterval(timer); timer = null; };
+
+module.exports = { startScheduler, stopScheduler, runDue };

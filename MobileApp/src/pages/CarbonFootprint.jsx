@@ -29,117 +29,45 @@ import {
 import './CarbonFootprint.css';
 
 const CarbonFootprint = () => {
-    const { currentPower, equipmentList, carbonData, monthlyTrend } = useContext(EnergyContext);
+    const { carbonData } = useContext(EnergyContext);
+    const c = carbonData || {};
 
-    // Determine whether real DB data is available
-    const hasDbData = carbonData.totalEmissions > 0;
+    // Month-to-date and projected emissions (kg CO2) from the metered time-series
+    const currentEmissions = Math.round(c.projectedEmissions || c.totalEmissions || 0);
+    const targetEmissions = c.targetKg || 400;
+    const progress = currentEmissions ? Math.min(100, Math.round((targetEmissions / currentEmissions) * 100)) : 100;
 
-    // Live fallback: if DB has no data yet, estimate from current MQTT power reading
-    const liveEmissions    = Math.max(10, Math.round(parseFloat(currentPower) * 120 * 0.4)) || 138;
-    const currentEmissions = hasDbData ? Math.round(carbonData.totalEmissions) : liveEmissions;
+    // Trend: emissions per month vs target; "saved" = reduction vs 6-month baseline
+    const monthlyEmissionsData = (c.trend || []).map((t) => ({
+        month: t.partial ? `${t.month}*` : t.month,
+        emissions: t.emissions,
+        saved: Math.max(0, Math.round(((c.baselineEmissions || 0) - t.emissions) * 10) / 10),
+    }));
 
-    const targetEmissions = 100;
-    const progress = Math.min(100, ((targetEmissions / currentEmissions) * 100)).toFixed(0);
+    const emissionsBySource = c.byDevice?.length ? c.byDevice : [{ name: 'No data yet', value: 1, color: 'hsl(0,0%,30%)' }];
+    const sourceTotal = emissionsBySource.reduce((s, d) => s + (d.value || 0), 0);
 
-    // AreaChart data: use DB monthly trend when available, else show a live-based placeholder
-    const monthlyEmissionsData = monthlyTrend.length > 0
-        ? monthlyTrend
-        : [
-            { month: 'Jan', emissions: 185, saved: 55 },
-            { month: 'Feb', emissions: 172, saved: 51 },
-            { month: 'Mar', emissions: 165, saved: 49 },
-            { month: 'Apr', emissions: 158, saved: 47 },
-            { month: 'May', emissions: 142, saved: 42 },
-            { month: 'Jun', emissions: currentEmissions, saved: Math.round(currentEmissions * 0.3) },
-        ];
-
-    const colors = ['hsl(210, 100%, 56%)', 'hsl(142, 71%, 45%)', 'hsl(25, 95%, 53%)', 'hsl(45, 93%, 58%)', 'hsl(271, 76%, 53%)'];
-
-    // PieChart data: use DB per-device breakdown when available
-    const emissionsBySource = hasDbData && carbonData.byDevice.length > 0
-        ? carbonData.byDevice
-        : equipmentList.filter(a => a.status).length > 0
-            ? equipmentList.filter(a => a.status).map((eq, i) => ({
-                name: eq.name,
-                value: parseFloat(eq.power),
-                emissions: (parseFloat(eq.power) * 0.4).toFixed(2),
-                color: colors[i % colors.length]
-            }))
-            : [{ name: 'Standby Power', value: currentEmissions, color: 'hsl(0,0%,30%)' }];
-
-
+    const efficiency = c.efficiencyScore ?? 0;
     const environmentalImpact = [
-        { category: 'Energy Efficiency', value: currentPower < 3 ? 92 : 65 },
-        { category: 'Renewable Usage', value: 45 },
-        { category: 'Peak Avoidance', value: 82 },
-        { category: 'Smart Scheduling', value: 68 },
-        { category: 'Conservation', value: currentPower < 2 ? 88 : 50 },
+        { category: 'Energy Efficiency', value: efficiency },
+        { category: 'Off-Peak Usage', value: Math.min(100, Math.round((c.offPeakSharePct || 0) * 2)) },
+        { category: 'Peak Avoidance', value: Math.max(0, Math.round(100 - (c.peakSharePct || 0))) },
+        { category: 'Automation', value: Math.min(100, Math.round((c.co2AvoidedByAutomation || 0) * 5)) },
+        { category: 'Below Target', value: progress },
     ];
 
     const achievements = [
-        {
-            title: 'Carbon Warrior',
-            description: 'Reduced emissions by 30%',
-            icon: Award,
-            earned: progress >= 100,
-            color: 'hsl(142, 71%, 45%)'
-        },
-        {
-            title: 'Tree Planter',
-            description: 'Equivalent to planting 15 trees',
-            icon: TreePine,
-            earned: true,
-            color: 'hsl(142, 71%, 45%)'
-        },
-        {
-            title: 'Eco Champion',
-            description: 'Saved 500kg CO₂ this year',
-            icon: Leaf,
-            earned: false,
-            color: 'hsl(220, 26%, 28%)'
-        },
-        {
-            title: 'Green Driver',
-            description: 'Offset 1000km of car travel',
-            icon: Car,
-            earned: true,
-            color: 'hsl(142, 71%, 45%)'
-        },
-    ];
-
-    // Stat cards — real DB values with live fallbacks
-    const co2Saved         = hasDbData ? carbonData.co2Saved        : Math.round(currentEmissions * 0.3);
-    const treesEquivalent  = hasDbData ? carbonData.treesEquivalent : Math.max(1, Math.round(currentEmissions * 0.3 / 10));
+        { title: 'Carbon Warrior', description: `Stay under ${targetEmissions} kg CO₂ this month`, icon: Award, earned: currentEmissions <= targetEmissions, color: 'hsl(142, 71%, 45%)' },
+        { title: 'Tree Planter', description: `Savings equal to ${c.treesEquivalent || 0} tree-months of absorption`, icon: TreePine, earned: (c.treesEquivalent || 0) >= 1, color: 'hsl(142, 71%, 45%)' },
+        { title: 'Off-Peak Hero', description: 'Use 30%+ of energy off-peak', icon: Leaf, earned: (c.offPeakSharePct || 0) >= 30, color: 'hsl(142, 71%, 45%)' },
+        { title: 'Automation Ally', description: 'Let EnergiSync avoid CO₂ automatically', icon: Car, earned: (c.co2AvoidedByAutomation || 0) > 0, color: 'hsl(142, 71%, 45%)' },
+    ].map((a) => ({ ...a, color: a.earned ? a.color : 'hsl(220, 26%, 28%)' }));
 
     const stats = [
-        {
-            label: 'Total CO₂ Saved',
-            value: `${parseFloat(co2Saved).toFixed(1)} kg`,
-            description: hasDbData ? 'This month (from DB)' : 'This month (estimated)',
-            icon: Leaf,
-            color: 'var(--success)'
-        },
-        {
-            label: 'Trees Equivalent',
-            value: parseFloat(treesEquivalent).toFixed(1),
-            description: 'Trees planted',
-            icon: TreePine,
-            color: 'var(--primary-green)'
-        },
-        {
-            label: 'Car Miles Offset',
-            value: `${Math.round(currentEmissions * 2.5)} km`,
-            description: 'Driving distance',
-            icon: Car,
-            color: 'var(--secondary-blue)'
-        },
-        {
-            label: 'Homes Powered',
-            value: (currentEmissions * 0.05).toFixed(1),
-            description: 'For one day',
-            icon: Home,
-            color: 'var(--accent-orange)'
-        },
+        { label: 'CO₂ Saved', value: `${Number(c.co2Saved || 0).toFixed(1)} kg`, description: 'This month vs 6-month baseline', icon: Leaf, color: 'var(--success)' },
+        { label: 'Trees Equivalent', value: Number(c.treesEquivalent || 0).toFixed(1), description: 'Tree-months of CO₂ absorption', icon: TreePine, color: 'var(--primary-green)' },
+        { label: 'Car Travel Equivalent', value: `${Number(c.carKmEquivalent || 0).toLocaleString('en-IN')} km`, description: 'Emissions so far this month', icon: Car, color: 'var(--secondary-blue)' },
+        { label: 'Emissions (MTD)', value: `${Math.round(c.totalEmissions || 0)} kg`, description: `Projected ${currentEmissions} kg · ${c.emissionFactor || 0.71} kg/kWh grid`, icon: Home, color: 'var(--accent-orange)' },
     ];
 
     return (
@@ -254,7 +182,7 @@ const CarbonFootprint = () => {
                             <div key={index} className="legend-item">
                                 <div className="legend-color" style={{ backgroundColor: item.color }}></div>
                                 <span className="legend-label">{item.name}</span>
-                                <span className="legend-value">{item.value}%</span>
+                                <span className="legend-value">{sourceTotal ? ((item.value / sourceTotal) * 100).toFixed(1) : 0}%</span>
                             </div>
                         ))}
                     </div>
@@ -299,7 +227,7 @@ const CarbonFootprint = () => {
                     </div>
                     <div>
                         <h3>Monthly Reduction Target</h3>
-                        <p className="text-secondary">Goal: Reduce to 100 kg CO₂ per month</p>
+                        <p className="text-secondary">Goal: stay under {targetEmissions} kg CO₂ per month (projected for this month)</p>
                     </div>
                 </div>
                 <div className="target-progress">
@@ -347,11 +275,11 @@ const CarbonFootprint = () => {
                     </div>
                     <div className="tip-item">
                         <TrendingDown size={20} />
-                        <p>Reduce AC usage by 2°C to save up to 15% energy and reduce carbon footprint</p>
+                        <p>Raising the AC setpoint by 2°C saves about 12% of cooling energy</p>
                     </div>
                     <div className="tip-item">
                         <TreePine size={20} />
-                        <p>Your current savings are equivalent to planting 15 trees this month!</p>
+                        <p>Your savings this month equal {c.treesEquivalent || 0} tree-months of CO₂ absorption.</p>
                     </div>
                 </div>
             </div>

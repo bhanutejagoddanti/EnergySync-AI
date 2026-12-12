@@ -1,6 +1,6 @@
-import { useContext } from 'react';
-import { EnergyContext } from '../context/EnergyContext';
-import { useState } from 'react';
+import { useState, useEffect, useCallback } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
+import { api, apiUrl, inr, num } from '../api';
 import {
     Receipt,
     DollarSign,
@@ -26,84 +26,80 @@ import {
 } from 'recharts';
 import './Billing.css';
 
+const UPI_ID = import.meta.env.VITE_UPI_ID || 'lokesh@oksbi';
+const UPI_NAME = import.meta.env.VITE_UPI_NAME || 'EnergiSync';
+const fmtDate = (d) => new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+
 const Billing = () => {
     const [showQR, setShowQR] = useState(false);
+    const [data, setData] = useState(null);
+    const [settings, setSettings] = useState(null);
+    const [error, setError] = useState('');
 
-    const { billingSummary } = useContext(EnergyContext);
+    const load = useCallback(async () => {
+        try {
+            const [b, s] = await Promise.all([api('/analytics/billing?months=6'), api('/optimizer/settings')]);
+            setData(b); setSettings(s); setError('');
+        } catch (e) { setError(e.message); }
+    }, []);
+    useEffect(() => {
+        const first = setTimeout(load, 0);
+        const t = setInterval(load, 60000);
+        return () => { clearTimeout(first); clearInterval(t); };
+    }, [load]);
 
-    // Grab live values safely
-    const currentBillRaw = billingSummary?.grandTotalCost ? parseFloat(billingSummary.grandTotalCost) : 0;
-    const estimatedUnits = billingSummary?.grandTotalEnergy ? parseFloat(billingSummary.grandTotalEnergy) : 0;
-
-    const monthlyBills = [
-        { month: 'Jan', amount: 2400, units: 320 },
-        { month: 'Feb', amount: 2200, units: 295 },
-        { month: 'Mar', amount: 2600, units: 348 },
-        { month: 'Apr', amount: 2800, units: 375 },
-        { month: 'May', amount: 3200, units: 428 },
-        { month: billingSummary?.month || 'Current', amount: currentBillRaw, units: estimatedUnits },
-    ];
-
-    const costBreakdown = [
-        { category: 'Energy Charges', amount: Math.round(currentBillRaw * 0.64), percentage: 64 },
-        { category: 'Fixed Charges', amount: Math.round(currentBillRaw * 0.11), percentage: 11 },
-        { category: 'Taxes & Duties', amount: Math.round(currentBillRaw * 0.18), percentage: 18 },
-        { category: 'Meter Rent', amount: Math.round(currentBillRaw * 0.02), percentage: 2 },
-        { category: 'Others', amount: Math.round(currentBillRaw * 0.05), percentage: 5 },
-    ];
-
-    const billHistory = [
-        {
-            month: billingSummary?.month || 'Current',
-            dueDate: '15 Next Month',
-            amount: currentBillRaw,
-            units: estimatedUnits,
-            status: 'pending',
-            billNumber: `BILL-${new Date().getFullYear()}-${new Date().getMonth() + 1}-001`
-        },
-        {
-            month: 'May 2024',
-            dueDate: '15 Jun 2024',
-            amount: 3200,
-            units: 428,
-            status: 'paid',
-            billNumber: 'BILL-2024-05-001',
-            paidDate: '12 Jun 2024'
-        },
-        {
-            month: 'April 2024',
-            dueDate: '15 May 2024',
-            amount: 2800,
-            units: 375,
-            status: 'paid',
-            billNumber: 'BILL-2024-04-001',
-            paidDate: '10 May 2024'
-        },
-        {
-            month: 'March 2024',
-            dueDate: '15 Apr 2024',
-            amount: 2600,
-            units: 348,
-            status: 'paid',
-            billNumber: 'BILL-2024-03-001',
-            paidDate: '08 Apr 2024'
-        },
-    ];
-
-    const currentBill = billHistory[0];
-    const totalAmount = currentBillRaw;
-    const UPI = `upi://pay?pa=lokesh@oksbi&pn=Lokesh&am=${Math.round(currentBillRaw * 0.85)}&cu=INR`;
-
-    const projectedSavings = {
-        current: currentBillRaw,
-        optimized: Math.round(currentBillRaw * 0.85),
-        savings: Math.round(currentBillRaw * 0.15),
-        percentage: 15
+    const toggleAutopilot = async () => {
+        try { setSettings(await api('/optimizer/settings', { method: 'PUT', body: { autoOptimize: !settings?.autoOptimize } })); } catch (e) { alert(e.message); }
     };
+
+    const bills = data?.bills || [];
+    const current = bills[bills.length - 1];
+    const lastClosed = [...bills].reverse().find((b) => !b.isCurrent);
+    const payable = lastClosed && lastClosed.status !== 'paid' ? lastClosed : null;
+
+    const monthlyBills = bills.map((b) => ({ month: b.month, amount: b.isCurrent ? b.projected.total : b.total, units: b.isCurrent ? b.projected.units : b.units }));
+
+    const proj = current?.projected || { total: 0, energy: 0, fixed: 0, meterRent: 0, duty: 0, gst: 0, units: 0 };
+    const costBreakdownRaw = [
+        { category: 'Energy Charges', amount: proj.energy },
+        { category: 'Fixed Charges', amount: proj.fixed },
+        { category: 'Electricity Duty', amount: proj.duty },
+        { category: 'GST', amount: proj.gst },
+        { category: 'Meter Rent', amount: proj.meterRent },
+    ];
+    const costBreakdown = costBreakdownRaw.map((c) => ({ ...c, amount: Math.round(c.amount), percentage: proj.total ? Math.round((c.amount / proj.total) * 100) : 0 }));
+    const totalAmount = Math.round(proj.total);
+
+    // Savings if peak-hour energy were moved to off-peak (projected for the month)
+    const optimizedRatio = current && current.total ? current.optimizedTotal / current.total : 1;
+    const projectedSavings = {
+        current: totalAmount,
+        optimized: Math.round(totalAmount * optimizedRatio),
+        savings: Math.round(totalAmount * (1 - optimizedRatio)),
+        percentage: Math.round((1 - optimizedRatio) * 100),
+    };
+
+    const currentBill = {
+        month: current?.label || '…',
+        amount: totalAmount,
+        units: num(proj.units, 0),
+        dueDate: current ? fmtDate(current.dueDate) : '',
+        billNumber: current?.billNumber || '',
+        soFar: current ? `${inr(current.total)} so far · ${num(current.units, 0)} kWh` : '',
+    };
+
+    const billHistory = [...bills].reverse().map((b) => ({
+        month: b.label, billNumber: b.billNumber, units: num(b.isCurrent ? b.units : b.units, 0),
+        amount: Math.round(b.total).toLocaleString('en-IN'), status: b.status, dueDate: fmtDate(b.dueDate),
+    }));
+
+    const payAmount = payable ? payable.total : 0;
+    const UPI = `upi://pay?pa=${encodeURIComponent(UPI_ID)}&pn=${encodeURIComponent(UPI_NAME)}&am=${payAmount.toFixed(2)}&cu=INR&tn=${encodeURIComponent(payable?.billNumber || 'Electricity bill')}`;
 
     return (
         <>
             <div className="billing">
+                {error && <div className="card-glass" style={{ padding: 16, color: 'var(--danger)' }}>Could not load billing: {error}</div>}
                 <div className="page-header">
                     <div>
                         <h1>Billing & Payments</h1>
@@ -120,9 +116,9 @@ const Billing = () => {
                             </div>
                             <div className="bill-info">
                                 <h3>Current Bill</h3>
-                                <p className="text-secondary">{currentBill.month}</p>
+                                <p className="text-secondary">{currentBill.month} · {currentBill.soFar}</p>
                             </div>
-                            <span className="badge badge-warning">Pending</span>
+                            <span className="badge badge-info">Running · projected</span>
                         </div>
 
                         <div className="bill-amount">
@@ -132,7 +128,7 @@ const Billing = () => {
 
                         <div className="bill-details">
                             <div className="detail-item">
-                                <span className="detail-label">Units Consumed</span>
+                                <span className="detail-label">Projected Units</span>
                                 <span className="detail-value">{currentBill.units} kWh</span>
                             </div>
                             <div className="detail-item">
@@ -146,14 +142,14 @@ const Billing = () => {
                         </div>
 
                         <div className="bill-actions">
-                            <button className="btn btn-primary btn-lg" onClick={() => setShowQR(true)}>
+                            <button className="btn btn-primary btn-lg" onClick={() => setShowQR(true)} disabled={!payable}>
                                 <CreditCard size={20} />
-                                Pay Now
+                                {payable ? `Pay ${payable.month} bill (${inr(payable.total)})` : 'No dues'}
                             </button>
-                            <button className="btn btn-secondary btn-lg">
+                            <a className="btn btn-secondary btn-lg" href={apiUrl('/analytics/export.csv?range=mtd')} download>
                                 <Download size={20} />
-                                Download
-                            </button>
+                                Usage CSV
+                            </a>
                         </div>
                     </div>
 
@@ -165,12 +161,12 @@ const Billing = () => {
                         </div>
                         <div className="savings-comparison">
                             <div className="comparison-item current">
-                                <span className="comparison-label">Current Bill</span>
+                                <span className="comparison-label">Projected Bill</span>
                                 <span className="comparison-value">₹{projectedSavings.current}</span>
                             </div>
                             <div className="arrow-icon">→</div>
                             <div className="comparison-item optimized">
-                                <span className="comparison-label">With Optimization</span>
+                                <span className="comparison-label">Peak load moved off-peak</span>
                                 <span className="comparison-value text-success">₹{projectedSavings.optimized}</span>
                             </div>
                         </div>
@@ -183,9 +179,9 @@ const Billing = () => {
                                 </div>
                             </div>
                         </div>
-                        <button className="btn btn-success">
+                        <button className={`btn ${settings?.autoOptimize ? 'btn-secondary' : 'btn-success'}`} onClick={toggleAutopilot} disabled={!settings}>
                             <CheckCircle size={18} />
-                            Enable Smart Optimization
+                            {settings?.autoOptimize ? 'Autopilot ON — click to disable' : 'Enable Smart Optimization'}
                         </button>
                     </div>
                 </div>
@@ -244,7 +240,7 @@ const Billing = () => {
                 {/* Cost Breakdown */}
                 <div className="breakdown-section">
                     <div className="breakdown-chart card-glass">
-                        <h3>Cost Breakdown</h3>
+                        <h3>Cost Breakdown (projected)</h3>
                         <ResponsiveContainer width="100%" height={300}>
                             <BarChart data={costBreakdown} layout="vertical">
                                 <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.1)" />
@@ -292,10 +288,10 @@ const Billing = () => {
                 <div className="history-section card-glass">
                     <div className="section-header">
                         <h3>Payment History</h3>
-                        <button className="btn btn-secondary">
+                        <a className="btn btn-secondary" href={apiUrl('/analytics/export.csv?range=180d&interval=month')} download>
                             <Download size={18} />
                             Export All
-                        </button>
+                        </a>
                     </div>
                     <div className="history-table">
                         <div className="table-header">
@@ -326,7 +322,7 @@ const Billing = () => {
                                 </div>
                                 <div className="table-cell">
                                     <span className="cell-label">Status</span>
-                                    <span className={`badge badge-${bill.status === 'paid' ? 'success' : 'warning'}`}>
+                                    <span className={`badge badge-${bill.status === 'paid' ? 'success' : bill.status === 'running' ? 'info' : 'warning'}`}>
                                         {bill.status === 'paid' ? (
                                             <>
                                                 <CheckCircle size={12} />
@@ -335,16 +331,16 @@ const Billing = () => {
                                         ) : (
                                             <>
                                                 <AlertCircle size={12} />
-                                                Pending
+                                                {bill.status === 'running' ? 'In progress' : `Due ${bill.dueDate}`}
                                             </>
                                         )}
                                     </span>
                                 </div>
                                 <div className="table-cell actions">
-                                    <button className="btn btn-sm btn-ghost">
+                                    <a className="btn btn-sm btn-ghost" href={apiUrl('/analytics/export.csv?range=30d')} download>
                                         <Download size={16} />
-                                        Download
-                                    </button>
+                                        CSV
+                                    </a>
                                 </div>
                             </div>
                         ))}
@@ -368,22 +364,16 @@ const Billing = () => {
                         {/* Amount badge */}
                         <div className="qr-amount-badge">
                             <span className="qr-amount-label">Total Due</span>
-                            <span className="qr-amount-value">₹{totalAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
+                            <span className="qr-amount-value">₹{payAmount.toLocaleString('en-IN', { minimumFractionDigits: 2 })}</span>
                         </div>
 
                         {/* QR Code — generated via free QR API, no extra package needed */}
                         <div className="qr-code-wrapper">
-                            <img
-                                src={`https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(UPI)}&ecc=H&margin=8`}
-                                alt="UPI QR Code"
-                                width={220}
-                                height={220}
-                                style={{ display: 'block', borderRadius: '4px' }}
-                            />
+                            <QRCodeSVG value={UPI} size={220} level="H" includeMargin bgColor="#ffffff" fgColor="#000000" />
                         </div>
 
                         {/* UPI ID */}
-                        <p className="qr-upi-id">UPI ID: <strong>lokesh@oksbi</strong></p>
+                        <p className="qr-upi-id">UPI ID: <strong>{UPI_ID}</strong></p>
 
                         {/* Steps */}
                         <ol className="qr-steps">

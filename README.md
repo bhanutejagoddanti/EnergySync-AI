@@ -68,16 +68,17 @@ EnergiSync is a **smart campus energy management system** designed to:
 
 | Feature | Description |
 |---|---|
-| 📊 **Dashboard** | Live power consumption, zone-wise breakdown, active equipment overview |
-| 🔌 **Equipment Control** | Toggle ON/OFF, set temperature/speed/intensity, schedule future activation |
-| 🤖 **AI Assistant** | Chat-based energy advisor powered by Google Gemini; can issue equipment commands |
-| 💡 **Energy Insights** | AI-generated energy-saving recommendations based on live data |
-| 📈 **Tariff Optimization** | Time-of-day tariff analysis with AI advice on load shifting |
-| 🌿 **Carbon Footprint** | CO₂ emission tracking and reduction suggestions |
-| 💵 **Billing** | Automated energy bill calculation with usage history |
-| ⚡ **Energy Trade** | Simulated peer-to-peer energy trading between campus units |
-| 📡 **IoT / MQTT** | Real-time telemetry ingestion from connected devices via HiveMQ |
-| ⏰ **Scheduler** | Automated equipment scheduling (runs every 60 seconds) |
+| 📊 **Dashboard** | Live power, today's cost vs yesterday, projected monthly bill, 24h/7d/30d consumption split by tariff band, per-device share, one-click recommendations |
+| 🔌 **Equipment Control** | Toggle ON/OFF, set temperature/speed/intensity, schedule ON/OFF times (one-off or daily) |
+| 🗄️ **6-Month Usage History** | `npm run seed` generates 6 months of realistic `EquipmentUsage` sessions for the existing devices and an hourly roll-up used by every chart; live usage keeps appending every minute |
+| 🤖 **Agentic AI Assistant** | Gemini function-calling: reads live data and **actually controls, schedules and optimises devices** server-side. Falls back to a built-in rule engine when no key / quota is available |
+| 💡 **Energy Insights** | 7d / 30d / 90d / 6-month analytics: daily/weekly trends, hourly profile vs tariff, device comparison vs previous period, efficiency score, CSV export |
+| 📈 **Tariff Optimization** | Data-driven optimiser (load shifting to off-peak, AC setpoint, idle devices) with ₹/month savings, Apply / Apply-All, **Autopilot** mode and an automation audit log |
+| 🌿 **Carbon Footprint** | CO₂ from metered kWh (0.71 kg/kWh grid factor), 6-month trend vs target, per-device emissions |
+| 💵 **Billing** | Monthly bills from metered usage with ToD energy charges, fixed charges, duty and GST; projected current bill; UPI QR payment |
+| ⚡ **Energy Trade** | Simulated peer-to-peer energy trading |
+| 📡 **IoT / MQTT** | Two-way sync: device telemetry updates state, server-side changes publish control commands |
+| ⏰ **Scheduler** | Executes ON/OFF schedules every 20 s |
 
 ---
 
@@ -176,13 +177,17 @@ npm install
 PORT=5000
 MONGO_URI=mongodb://localhost:27017/energisync
 MQTT_BROKER=mqtt://broker.hivemq.com
-
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-3.1-flash-lite
 GEMINI_API_KEY_1=your_gemini_api_key_here
-GEMINI_API_KEY_2=your_gemini_api_key_here
-GEMINI_API_KEY_3=your_gemini_api_key_here
-GEMINI_API_KEY_4=your_gemini_api_key_here
-GEMINI_API_KEY_5=your_gemini_api_key_here
+```
+
+(Copy `backend/.env.example` for the full list.)
+
+**Load devices and 6 months of usage history (first run):**
+
+```bash
+npm run seed:devices   # the 10 house devices (skip if you already have equipment)
+npm run seed           # 6 months of EquipmentUsage sessions + hourly analytics roll-up
 ```
 
 > See the [Environment Variables](#environment-variables) section for details on each variable.
@@ -190,7 +195,8 @@ GEMINI_API_KEY_5=your_gemini_api_key_here
 **Start the backend server:**
 
 ```bash
-node server.js
+npm run dev     # auto-restarts on changes (npm start in production)
+npm test        # unit tests
 ```
 
 You should see:
@@ -248,17 +254,24 @@ The app will be available at: **http://localhost:5173**
 | Variable | Required | Default | Description |
 |---|---|---|---|
 | `PORT` | No | `5000` | Port for the Express API server |
-| `MONGO_URI` | **Yes** | — | MongoDB connection string. Use `mongodb://localhost:27017/energisync` for local or your **MongoDB Atlas** connection string for cloud |
-| `MQTT_BROKER` | No | `mqtt://broker.hivemq.com` | MQTT broker URL for IoT device telemetry. Uses public HiveMQ broker by default |
-| `GEMINI_API_KEY_1` … `GEMINI_API_KEY_5` | **Yes** (for AI) | — | Up to 5 Google Gemini API keys. If one key fails or hits its quota, the backend automatically retries with the next key. Get keys free at [aistudio.google.com](https://aistudio.google.com) |
-| `GEMINI_API_KEYS` | No | — | Alternative: comma-separated list of Gemini keys instead of `GEMINI_API_KEY_n` |
-| `GEMINI_MODEL` | No | `gemini-2.5-flash` | Gemini model used by the AI assistant |
+| `NODE_ENV` | No | `development` | `production` hides internal error details and enables caching |
+| `MONGO_URI` | **Yes** | — | MongoDB connection string (local or Atlas) |
+| `CORS_ORIGINS` | No | allow all | Comma-separated list of allowed browser origins |
+| `TZ` | No | system | Time zone for tariff bands and hourly/daily buckets (e.g. `Asia/Kolkata`) |
+| `MQTT_ENABLED` | No | `true` | `false` runs without an MQTT broker |
+| `MQTT_BROKER` | No | `mqtt://broker.hivemq.com` | MQTT broker URL |
+| `GEMINI_API_KEY_1` … `_5` / `GEMINI_API_KEYS` | No | — | Gemini keys, rotated automatically on failure. Without keys the assistant uses its rule engine |
+| `GEMINI_MODEL` | No | `gemini-3.1-flash-lite` | Preferred model; retired models are skipped automatically |
+| `GEMINI_TIMEOUT_MS` | No | `15000` | Per-request Gemini timeout |
+| `WEB_DIST` | No | `../MobileApp/dist` | Built web app the backend serves in production |
 
 ### Frontend (`MobileApp/.env`)
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
-| `VITE_API_BASE_URL` | No | `http://localhost:5000` | Base URL of the backend API server |
+| `VITE_BACKEND_URL` | Dev only | same origin | Backend URL for `npm run dev` (e.g. `http://localhost:5000`). Leave empty for production builds served by the backend |
+| `VITE_BROKER_URL` | No | HiveMQ WSS | MQTT-over-WebSocket broker for live meter telemetry |
+| `VITE_UPI_ID` / `VITE_UPI_NAME` | No | — | UPI payee used for the Billing page QR code |
 
 > **Important:** All Vite environment variables **must** be prefixed with `VITE_` to be accessible in the browser.
 
@@ -287,39 +300,131 @@ This publishes fake device payloads to `energysync/appliances/#` topics on the M
 
 ---
 
+## 🏫 University Campus Setup
+
+EnergiSync models a campus as **Block → Floor → Room → Device**:
+
+| Block | Contents |
+|---|---|
+| **A — Academic Block** | 4 floors · 3 classrooms + 1 faculty room per floor · corridors · lift |
+| **B — Labs & Engineering** | Server room (essential), mechanical/electronics labs, 2 computer labs, seminar hall |
+| **C — Library, Admin & Auditorium** | Central library, admin office, cafeteria, auditorium, conference, principal's office, EV chargers, water pump, street lights |
+| **SQ — Staff Quarters** | The original house devices (Node-RED "EnergySync Comprehensive House" flow) |
+
+171 campus devices (≈214 kW rated) are generated from `backend/config/campus.js`.
+
+```bash
+cd backend
+npm run seed:campus   # create blocks/floors/rooms/devices (idempotent)
+npm run seed          # 6 months of usage sessions + hourly roll-ups for every device
+```
+
+**Node-RED simulator** — `nodered/energisync-campus-flow.json` adds an *EnergiSync Campus* tab with one simulator per block (class timetable, occupancy, lights/ACs left on after class), block smart meters and a command handler:
+
+```bash
+node nodered/buildCampusFlow.js --deploy   # add/update the tab on http://localhost:1880
+```
+
+(or import the JSON via Node-RED menu → Import). MQTT topics: `energysync/campus/control/{id}` (commands), `energysync/campus/telemetry/{id}` (state), `energysync/campus/meter/{block}` (block kW). Devices changed from EnergiSync are left alone by the simulator for 10 minutes.
+
+**Campus Devices page** — KPIs, block cards, search + floor/type/status/quick filters (after-hours waste, heavy loads, essential) kept in the URL, three views (Rooms, List with bulk selection, capacity Heatmap), a room drawer, and bulk actions (turn off/on, ACs → 24°C) on whatever the filters show. Essential and safety devices (server room, lifts, refrigerators) are never switched off or re-set in bulk.
+
+**AI** understands locations: *"turn off all lights in Block A floor 2"*, *"set the ACs in Block B to 24 degrees"*, *"which block uses the most power?"*.
+
+---
+
 ## API Reference
 
 ### Equipment
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `GET` | `/api/equipment` | Get all equipment |
-| `POST` | `/api/equipment` | Create new equipment |
-| `PATCH` | `/api/equipment/:id/status` | Toggle equipment ON/OFF |
-| `PATCH` | `/api/equipment/:id` | Update equipment properties |
-| `DELETE` | `/api/equipment/:id` | Delete equipment |
-
-### Zones
-
-| Method | Endpoint | Description |
-|---|---|---|
-| `GET` | `/api/zones` | Get all zones |
-| `POST` | `/api/zones` | Create a new zone |
-
-### AI
-
-| Method | Endpoint | Description |
-|---|---|---|
-| `POST` | `/api/ai/chat` | Chat with the AI assistant |
-| `GET` | `/api/ai/insights` | Get AI-generated energy insights |
-| `GET` | `/api/ai/optimize` | Get tariff optimization advice |
+| `GET` | `/api/equipment` | All devices with live `currentWatts` |
+| `POST` | `/api/equipment` | Create a device (`name`, `zone`, `type`, `power` in W) |
+| `PUT` | `/api/equipment/:id` | Update status / value / schedule / properties |
+| `DELETE` | `/api/equipment/:id` | Delete a device and its history |
+| `GET` | `/api/equipment/usage/monthly` | Month-to-date usage summary per device |
 
 ### Analytics
 
 | Method | Endpoint | Description |
 |---|---|---|
-| `GET` | `/api/analytics/usage` | Get equipment usage history |
-| `GET` | `/api/analytics/summary` | Get power consumption summary |
+| `GET` | `/api/analytics/summary?range=` | Totals, cost, CO₂, peak share, efficiency score, today vs yesterday, projected bill |
+| `GET` | `/api/analytics/timeseries?range=&interval=&equipmentId=` | kWh/₹/CO₂ buckets (hour/day/week/month) split by tariff band |
+| `GET` | `/api/analytics/hourly-profile?days=` | Average kWh per hour of day with tariff overlay |
+| `GET` | `/api/analytics/devices?range=` | Per-device kWh, cost, peak share, change vs previous period |
+| `GET` | `/api/analytics/billing?months=` | Monthly bills with charge breakdown + projection |
+| `GET` | `/api/analytics/carbon-stats` | Carbon stats + 6-month trend |
+| `GET` | `/api/analytics/tariff` | ToD tariff windows and current band |
+| `GET` | `/api/analytics/export.csv?range=` | CSV report |
+
+`range` is one of `today`, `24h`, `48h`, `7d`, `14d`, `30d`, `90d`, `180d`, `mtd`.
+
+### Optimizer
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/api/optimizer/recommendations` | Ranked, executable recommendations with ₹/month savings |
+| `POST` | `/api/optimizer/apply/:id` | Apply one recommendation |
+| `POST` | `/api/optimizer/apply-all` | Apply all open recommendations |
+| `GET` / `PUT` | `/api/optimizer/settings` | `autoOptimize` (Autopilot), `comfortMinAcTemp`, `monthlyBudget`, `carbonTargetKg` |
+| `GET` | `/api/optimizer/log` | Audit log of AI / optimizer / scheduler actions |
+
+### AI
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `POST` | `/api/ai/chat` | `{ message, history }` → `{ text, actions, engine }`. Actions are executed server-side |
+| `GET` | `/api/ai/insight` | One-line data-grounded insight |
+| `POST` | `/api/ai/advice` | Tariff optimisation advice grounded in the optimiser's results |
+
+Try: *"How much have I spent this month?"*, *"Optimise my bill"*, *"Turn off the living room AC"*, *"Set the AC to 24 degrees"*, *"Schedule the EV charger at 11 pm daily"*, *"Enable autopilot"*.
+
+### Campus
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/api/campus/overview` | Block → floor → room tree with live kW, devices on, kWh today, after-hours waste |
+| `GET` | `/api/campus/blocks?range=` | kWh / cost per block and floor |
+| `POST` | `/api/campus/bulk` | `{ ids \| filter: { block, floor, room, roomType, category, status, q }, action: ON\|OFF\|SET, value }` |
+
+### Zones
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` / `POST` | `/api/zones` | List / create zones |
+| `DELETE` | `/api/zones/:id` | Delete a zone |
+
+---
+
+## Production Deployment (Docker — one container, one port)
+
+Everything runs in **one container** behind an **nginx reverse proxy** on port 8080; processes are supervised (auto-restart):
+
+| Path | Server |
+|---|---|
+| `http://localhost:8080/` | Website (React build, served by nginx) |
+| `http://localhost:8080/api/` | Backend API — Express, AI agent, autopilot, scheduler, MQTT bridge |
+| `http://localhost:8080/nodered/` | Node-RED campus simulator (editor + websocket) |
+
+The database is **MongoDB Atlas** — `MONGO_URI` (and Gemini keys, MQTT broker) are read from `backend/.env`.
+
+```bash
+docker compose up --build -d          # build + start
+docker compose logs -f                # all server logs
+docker compose exec energisync supervisorctl status
+docker compose down                   # stop
+```
+
+Seed Atlas from inside the container (only needed for a fresh database):
+
+```bash
+docker compose exec energisync sh -c "cd /app/backend && npm run seed:campus && npm run seed"
+```
+
+Files: `Dockerfile`, `docker-compose.yml`, `docker/nginx.conf` (reverse proxy), `docker/supervisord.conf`, `docker/entrypoint.sh`. The Node-RED flow for the container is generated with `node nodered/buildCampusFlow.js --docker`; set `NODERED_RESET_FLOWS=true` to reinstall it over the saved one.
+
+Hardening included: Helmet security headers, gzip, rate limiting (stricter on `/api/ai`), JSON body limit, input validation, central error handler, 503 while the DB reconnects, graceful shutdown, container health check covering all three servers.
 
 ---
 

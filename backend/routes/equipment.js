@@ -1,14 +1,13 @@
-const express = require('express');
-const router = express.Router();
-const { getEquipment, updateEquipment, addEquipment, getMonthlyUsage, deleteEquipment, getTariffRecommendations, getSavingsHistory } = require('../controllers/equipmentController');
+const router = require('express').Router();
+const { ah } = require('../middleware/http');
+const c = require('../controllers/equipmentController');
 
-router.get('/optimization/recommendations', getTariffRecommendations);
-router.get('/optimization/savings', getSavingsHistory);
-
-router.get('/usage/monthly', getMonthlyUsage);
-router.get('/', getEquipment);
-router.post('/', addEquipment);
-router.put('/:id', updateEquipment);
-router.delete('/:id', deleteEquipment);
+router.get('/usage/monthly', ah(c.getMonthlyUsage));
+router.get('/optimization/recommendations', ah(c.getTariffRecommendations));
+router.get('/optimization/savings', ah(c.getSavingsHistory));
+router.get('/', ah(c.getEquipment));
+router.post('/', ah(c.addEquipment));
+router.put('/:id', ah(c.updateEquipment));
+router.delete('/:id', ah(c.deleteEquipment));
 
 module.exports = router;

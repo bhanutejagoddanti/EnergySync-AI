@@ -1,162 +1,119 @@
-import { useContext } from 'react';
-import { EnergyContext } from '../context/EnergyContext';
-import {
-    BarChart3,
-    TrendingUp,
-    TrendingDown,
-    Zap,
-    Calendar,
-    Download
-} from 'lucide-react';
-import {
-    AreaChart,
-    Area,
-    BarChart,
-    Bar,
-    LineChart,
-    Line,
-    XAxis,
-    YAxis,
-    CartesianGrid,
-    Tooltip,
-    ResponsiveContainer,
-    Legend
-} from 'recharts';
+import { useEffect, useState, useCallback } from 'react';
+import { BarChart3, TrendingUp, TrendingDown, Zap, Calendar, Download, Clock, Award } from 'lucide-react';
+import { AreaChart, Area, BarChart, Bar, ComposedChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend, Cell } from 'recharts';
+import { api, apiUrl, inr, num, pct } from '../api';
 import './EnergyInsights.css';
 
+const RANGES = [
+    { key: '7d', label: '7 Days' },
+    { key: '30d', label: '30 Days' },
+    { key: '90d', label: '90 Days' },
+    { key: '180d', label: '6 Months' },
+];
+const BAND_COLOR = { PEAK: 'hsl(0, 84%, 60%)', NORMAL: 'hsl(45, 93%, 58%)', OFF_PEAK: 'hsl(142, 71%, 45%)' };
+const tooltipStyle = { backgroundColor: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-md)' };
+
 const EnergyInsights = () => {
-    const { currentPower, energyHistory, equipmentList } = useContext(EnergyContext);
+    const [range, setRange] = useState('30d');
+    const [summary, setSummary] = useState(null);
+    const [series, setSeries] = useState([]);
+    const [profile, setProfile] = useState([]);
+    const [devices, setDevices] = useState([]);
+    const [error, setError] = useState('');
+    const [blocks, setBlocks] = useState([]);
+    const [showAll, setShowAll] = useState(false);
 
-    // Historic mockup blending with live data for continuous metrics
-    const weeklyData = [
-        { day: 'Mon', consumption: 45, cost: 380 },
-        { day: 'Tue', consumption: 52, cost: 440 },
-        { day: 'Wed', consumption: 48, cost: 405 },
-        { day: 'Thu', consumption: 55, cost: 465 },
-        { day: 'Fri', consumption: 50, cost: 425 },
-        { day: 'Sat', consumption: Math.max(62, parseFloat(currentPower) * 10), cost: parseFloat(currentPower) * 58 },
-        { day: 'Sun', consumption: 58, cost: 490 },
-    ];
+    const load = useCallback(async () => {
+        try {
+            const days = parseInt(range, 10);
+            api(`/campus/blocks?range=${range}`).then(setBlocks).catch(() => {});
+            const [s, ts, hp, dv] = await Promise.all([
+                api(`/analytics/summary?range=${range}`),
+                api(`/analytics/timeseries?range=${range}&interval=${days > 90 ? 'week' : 'day'}`),
+                api(`/analytics/hourly-profile?days=${days}`),
+                api(`/analytics/devices?range=${range}`),
+            ]);
+            setSummary(s); setSeries(ts.points); setProfile(hp); setDevices(dv); setError('');
+        } catch (e) { setError(e.message); }
+    }, [range]);
 
-    // Map the live energy history directly onto the line chart if we have data points
-    const hourlyData = energyHistory.length > 5 ? energyHistory.map(h => ({
-        hour: h.time.substring(0, 5),
-        consumption: h.consumption
-    })) : [
-        { hour: '00', consumption: 2.1 },
-        { hour: '03', consumption: 1.8 },
-        { hour: '06', consumption: 3.5 },
-        { hour: '09', consumption: 4.8 },
-        { hour: '12', consumption: parseFloat(currentPower) || 5.2 },
-        { hour: '15', consumption: 6.5 },
-        { hour: '18', consumption: 8.2 },
-        { hour: '21', consumption: 7.5 },
-    ];
+    useEffect(() => { const t = setTimeout(load, 0); return () => clearTimeout(t); }, [load]);
 
-    // Compute appliance comparison dynamically from live power 
-    const equipmentComparison = equipmentList.map(eq => {
-        const thisMonthProj = eq.status ? Math.round(parseFloat(eq.power) * 120) : Math.round(parseFloat(eq.power) * 30);
-        return {
-            appliance: eq.name,
-            thisMonth: thisMonthProj,
-            lastMonth: Math.round(thisMonthProj * 1.1) // Mock 10% higher last month: base
-        };
-    }).slice(0, 6);
+    const days = series.length ? series : [];
+    const best = days.length ? days.reduce((a, b) => (b.kwh < a.kwh ? b : a)) : null;
+    const worst = days.length ? days.reduce((a, b) => (b.kwh > a.kwh ? b : a)) : null;
+    const peakHour = profile.length ? profile.reduce((a, b) => (b.avgKwh > a.avgKwh ? b : a)) : null;
+    const topDevice = devices[0];
+    const comparison = devices.filter((d) => d.kwh > 0 || d.prevKwh > 0).slice(0, 8).map((d) => ({ appliance: d.name, thisPeriod: d.kwh, lastPeriod: d.prevKwh }));
+    const rangeLabel = RANGES.find((r) => r.key === range)?.label;
 
-    const insights = [
-        {
-            title: 'Current Power Draw',
-            value: `${currentPower} kW`,
-            description: 'Live sensor reading',
-            trend: 'neutral',
-            icon: Zap
-        },
-        {
-            title: 'Active Equipment',
-            value: equipmentList.filter(a => a.status).length.toString(),
-            description: 'Currently consuming power',
-            trend: 'up',
-            icon: TrendingUp
-        },
-        {
-            title: 'Most Efficient Day',
-            value: 'Wednesday',
-            description: '48 kWh consumed',
-            trend: 'down',
-            icon: TrendingDown
-        },
-        {
-            title: 'Monthly Projection',
-            value: '1,584 kWh',
-            description: 'Based on current usage',
-            trend: 'neutral',
-            icon: Calendar
-        },
-    ];
+    const stats = summary ? [
+        { label: 'Total Consumption', value: `${num(summary.totalKwh, 0)} kWh`, change: summary.change.kwhPct },
+        { label: 'Total Cost', value: inr(summary.totalCost), change: summary.change.costPct },
+        { label: 'Avg. Daily Cost', value: inr(summary.avgDailyCost), sub: `${num(summary.avgDailyKwh)} kWh/day` },
+        { label: 'Efficiency Score', value: `${summary.efficiencyScore}/100`, sub: `${summary.peakSharePct}% used at peak rates` },
+    ] : [];
 
-    const stats = [
-        { label: 'Total Consumption', value: '1,245 kWh', change: '+5%', trend: 'up' },
-        { label: 'Total Cost', value: '₹10,482', change: '+3%', trend: 'up' },
-        { label: 'Avg. Daily Cost', value: '₹349', change: '-2%', trend: 'down' },
-        { label: 'Efficiency Score', value: '78/100', change: '+12%', trend: 'up' },
-    ];
+    const insights = summary ? [
+        { title: 'Most Efficient Period', value: best?.label || '—', description: best ? `${num(best.kwh)} kWh · ${inr(best.cost)}` : '', icon: TrendingDown },
+        { title: 'Highest Usage Period', value: worst?.label || '—', description: worst ? `${num(worst.kwh)} kWh · ${inr(worst.cost)}` : '', icon: TrendingUp },
+        { title: 'Busiest Hour', value: peakHour?.hour || '—', description: peakHour ? `${num(peakHour.avgKwh, 2)} kWh avg · ${peakHour.bandLabel} ₹${peakHour.rate}` : '', icon: Clock },
+        { title: 'Biggest Consumer', value: topDevice?.name || '—', description: topDevice ? `${topDevice.sharePct}% of energy · ${inr(topDevice.cost)}` : '', icon: Award },
+        { title: 'Monthly Projection', value: `${num(summary.month.projectedKwh, 0)} kWh`, description: `≈ ${inr(summary.month.projectedBill)} bill incl. charges & taxes`, icon: Calendar },
+        { title: 'Average Tariff Paid', value: `₹${summary.avgRate}/kWh`, description: `Off-peak is ₹4.0 — shifting load lowers this`, icon: Zap },
+    ] : [];
 
     return (
         <div className="energy-insights">
             <div className="page-header">
                 <div>
                     <h1>Energy Insights</h1>
-                    <p className="text-secondary">Detailed analytics and consumption patterns</p>
+                    <p className="text-secondary">Consumption patterns from {num(summary?.totalKwh, 0)} kWh of metered history</p>
                 </div>
                 <div className="header-actions">
-                    <button className="btn btn-secondary">
-                        <Calendar size={18} />
-                        This Month
-                    </button>
-                    <button className="btn btn-primary">
+                    {RANGES.map((r) => (
+                        <button key={r.key} className={`btn ${range === r.key ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setRange(r.key)}>
+                            {r.label}
+                        </button>
+                    ))}
+                    <a className="btn btn-primary" href={apiUrl(`/analytics/export.csv?range=${range}`)} download>
                         <Download size={18} />
-                        Export Report
-                    </button>
+                        Export CSV
+                    </a>
                 </div>
             </div>
 
-            {/* Stats Grid */}
+            {error && <div className="card-glass" style={{ padding: 16, color: 'var(--danger)' }}>Could not load analytics: {error}</div>}
+
             <div className="stats-grid">
-                {stats.map((stat, index) => (
-                    <div key={index} className="stat-card card-glass">
+                {stats.map((stat) => (
+                    <div key={stat.label} className="stat-card card-glass">
                         <p className="stat-label">{stat.label}</p>
                         <h2 className="stat-value">{stat.value}</h2>
                         <div className="stat-change">
-                            {stat.trend === 'up' ? (
-                                <TrendingUp size={16} className={stat.change.startsWith('+') ? 'text-danger' : 'text-success'} />
+                            {stat.change !== undefined ? (
+                                <>
+                                    {stat.change > 0 ? <TrendingUp size={16} className="text-danger" /> : <TrendingDown size={16} className="text-success" />}
+                                    <span className={stat.change > 0 ? 'text-danger' : 'text-success'}>{pct(stat.change)} vs previous {rangeLabel?.toLowerCase()}</span>
+                                </>
                             ) : (
-                                <TrendingDown size={16} className="text-success" />
+                                <span className="text-secondary">{stat.sub}</span>
                             )}
-                            <span className={stat.change.startsWith('+') && stat.trend === 'up' ? 'text-danger' : 'text-success'}>
-                                {stat.change} from last month
-                            </span>
                         </div>
                     </div>
                 ))}
             </div>
 
-            {/* Weekly Overview */}
             <div className="chart-card card-glass">
                 <div className="chart-header">
-                    <h3>Weekly Overview</h3>
+                    <h3><BarChart3 size={18} style={{ verticalAlign: 'middle' }} /> Consumption & Cost — {rangeLabel}</h3>
                     <div className="chart-legend">
-                        <span className="legend-item">
-                            <span className="legend-color" style={{ backgroundColor: 'hsl(142, 71%, 45%)' }}></span>
-                            Consumption (kWh)
-                        </span>
-                        <span className="legend-item">
-                            <span className="legend-color" style={{ backgroundColor: 'hsl(210, 100%, 56%)' }}></span>
-                            Cost (₹)
-                        </span>
+                        <span className="legend-item"><span className="legend-color" style={{ backgroundColor: 'hsl(142, 71%, 45%)' }}></span>Consumption (kWh)</span>
+                        <span className="legend-item"><span className="legend-color" style={{ backgroundColor: 'hsl(210, 100%, 56%)' }}></span>Cost (₹)</span>
                     </div>
                 </div>
                 <ResponsiveContainer width="100%" height={350}>
-                    <AreaChart data={weeklyData}>
+                    <AreaChart data={series}>
                         <defs>
                             <linearGradient id="colorConsumption" x1="0" y1="0" x2="0" y2="1">
                                 <stop offset="5%" stopColor="hsl(142, 71%, 45%)" stopOpacity={0.3} />
@@ -168,103 +125,85 @@ const EnergyInsights = () => {
                             </linearGradient>
                         </defs>
                         <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.1)" />
-                        <XAxis dataKey="day" stroke="var(--text-tertiary)" />
+                        <XAxis dataKey="label" stroke="var(--text-tertiary)" minTickGap={20} />
                         <YAxis yAxisId="left" stroke="var(--text-tertiary)" />
                         <YAxis yAxisId="right" orientation="right" stroke="var(--text-tertiary)" />
-                        <Tooltip
-                            contentStyle={{
-                                backgroundColor: 'var(--bg-card)',
-                                border: '1px solid var(--border-color)',
-                                borderRadius: 'var(--radius-md)'
-                            }}
-                        />
-                        <Area
-                            yAxisId="left"
-                            type="monotone"
-                            dataKey="consumption"
-                            stroke="hsl(142, 71%, 45%)"
-                            strokeWidth={2}
-                            fill="url(#colorConsumption)"
-                            name="Consumption (kWh)"
-                        />
-                        <Area
-                            yAxisId="right"
-                            type="monotone"
-                            dataKey="cost"
-                            stroke="hsl(210, 100%, 56%)"
-                            strokeWidth={2}
-                            fill="url(#colorCost)"
-                            name="Cost (₹)"
-                        />
+                        <Tooltip contentStyle={tooltipStyle} />
+                        <Area yAxisId="left" type="monotone" dataKey="kwh" stroke="hsl(142, 71%, 45%)" strokeWidth={2} fill="url(#colorConsumption)" name="Consumption (kWh)" />
+                        <Area yAxisId="right" type="monotone" dataKey="cost" stroke="hsl(210, 100%, 56%)" strokeWidth={2} fill="url(#colorCost)" name="Cost (₹)" />
                     </AreaChart>
                 </ResponsiveContainer>
             </div>
 
-            {/* Hourly Pattern & Appliance Comparison */}
             <div className="charts-grid">
                 <div className="chart-card card-glass">
                     <div className="chart-header">
-                        <h3>Hourly Consumption Pattern</h3>
-                        <span className="badge badge-info">Today</span>
+                        <h3>Average Hourly Pattern vs Tariff</h3>
+                        <span className="badge badge-info">{rangeLabel}</span>
                     </div>
                     <ResponsiveContainer width="100%" height={300}>
-                        <LineChart data={hourlyData}>
+                        <ComposedChart data={profile}>
                             <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.1)" />
-                            <XAxis dataKey="hour" stroke="var(--text-tertiary)" />
-                            <YAxis stroke="var(--text-tertiary)" />
-                            <Tooltip
-                                contentStyle={{
-                                    backgroundColor: 'var(--bg-card)',
-                                    border: '1px solid var(--border-color)',
-                                    borderRadius: 'var(--radius-md)'
-                                }}
-                            />
-                            <Line
-                                type="monotone"
-                                dataKey="consumption"
-                                stroke="hsl(142, 71%, 45%)"
-                                strokeWidth={3}
-                                dot={{ fill: 'hsl(142, 71%, 45%)', r: 4 }}
-                                activeDot={{ r: 6 }}
-                            />
-                        </LineChart>
+                            <XAxis dataKey="hour" stroke="var(--text-tertiary)" interval={2} />
+                            <YAxis yAxisId="left" stroke="var(--text-tertiary)" />
+                            <YAxis yAxisId="right" orientation="right" stroke="var(--text-tertiary)" domain={[0, 10]} />
+                            <Tooltip contentStyle={tooltipStyle} />
+                            <Bar yAxisId="left" dataKey="avgKwh" name="Avg kWh" radius={[4, 4, 0, 0]}>
+                                {profile.map((p) => <Cell key={p.hour} fill={BAND_COLOR[p.band]} />)}
+                            </Bar>
+                            <Line yAxisId="right" type="stepAfter" dataKey="rate" name="Tariff ₹/kWh" stroke="hsl(210, 100%, 56%)" dot={false} strokeWidth={2} />
+                        </ComposedChart>
                     </ResponsiveContainer>
                 </div>
 
                 <div className="chart-card card-glass">
                     <div className="chart-header">
-                        <h3>Equipment Comparison</h3>
-                        <span className="badge badge-warning">Month-over-Month</span>
+                        <h3>Device Comparison (kWh)</h3>
+                        <span className="badge badge-warning">vs previous {rangeLabel?.toLowerCase()}</span>
                     </div>
                     <ResponsiveContainer width="100%" height={300}>
-                        <BarChart data={equipmentComparison}>
+                        <BarChart data={comparison}>
                             <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.1)" />
-                            <XAxis dataKey="appliance" stroke="var(--text-tertiary)" />
+                            <XAxis dataKey="appliance" stroke="var(--text-tertiary)" tick={{ fontSize: 11 }} interval={0} angle={-20} textAnchor="end" height={60} />
                             <YAxis stroke="var(--text-tertiary)" />
-                            <Tooltip
-                                contentStyle={{
-                                    backgroundColor: 'var(--bg-card)',
-                                    border: '1px solid var(--border-color)',
-                                    borderRadius: 'var(--radius-md)'
-                                }}
-                            />
+                            <Tooltip contentStyle={tooltipStyle} />
                             <Legend />
-                            <Bar dataKey="lastMonth" fill="hsl(220, 26%, 28%)" name="Last Month" />
-                            <Bar dataKey="thisMonth" fill="hsl(142, 71%, 45%)" name="This Month" />
+                            <Bar dataKey="lastPeriod" fill="hsl(220, 26%, 40%)" name="Previous" />
+                            <Bar dataKey="thisPeriod" fill="hsl(142, 71%, 45%)" name="Current" />
                         </BarChart>
                     </ResponsiveContainer>
                 </div>
             </div>
 
-            {/* Key Insights */}
+            {blocks.length > 0 && (
+                <div className="chart-card card-glass">
+                    <div className="chart-header">
+                        <h3>Consumption by Block & Floor</h3>
+                        <span className="badge badge-info">{rangeLabel}</span>
+                    </div>
+                    <ResponsiveContainer width="100%" height={300}>
+                        <BarChart data={blocks.flatMap((b) => b.floors.map((fl) => ({ name: `${b.block} · ${fl.floor === 0 ? 'G' : `F${fl.floor}`}`, kwh: fl.kwh, cost: fl.cost, block: b.block })))}>
+                            <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.1)" />
+                            <XAxis dataKey="name" stroke="var(--text-tertiary)" tick={{ fontSize: 11 }} />
+                            <YAxis stroke="var(--text-tertiary)" />
+                            <Tooltip contentStyle={tooltipStyle} formatter={(v, n) => (n === 'kWh' ? `${num(v, 0)} kWh` : inr(v))} />
+                            <Bar dataKey="kwh" name="kWh" radius={[4, 4, 0, 0]}>
+                                {blocks.flatMap((b, i) => b.floors.map((fl) => <Cell key={`${b.block}${fl.floor}`} fill={['hsl(142, 71%, 45%)', 'hsl(210, 100%, 56%)', 'hsl(271, 76%, 60%)', 'hsl(25, 95%, 53%)'][i % 4]} />))}
+                            </Bar>
+                        </BarChart>
+                    </ResponsiveContainer>
+                    <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', marginTop: 8, fontSize: 13 }}>
+                        {blocks.map((b) => <span key={b.block} className="text-secondary"><b style={{ color: 'var(--text-primary)' }}>Block {b.block}</b> {num(b.kwh, 0)} kWh · {inr(b.cost)} · peak {b.peakSharePct}%</span>)}
+                    </div>
+                </div>
+            )}
+
             <div className="insights-section">
                 <h3>Key Insights</h3>
                 <div className="insights-grid">
-                    {insights.map((insight, index) => (
-                        <div key={index} className="insight-card card-glass">
-                            <div className="insight-icon">
-                                <insight.icon size={24} />
-                            </div>
+                    {insights.map((insight) => (
+                        <div key={insight.title} className="insight-card card-glass">
+                            <div className="insight-icon"><insight.icon size={24} /></div>
                             <div className="insight-content">
                                 <p className="insight-label">{insight.title}</p>
                                 <h3 className="insight-value">{insight.value}</h3>
@@ -275,31 +214,29 @@ const EnergyInsights = () => {
                 </div>
             </div>
 
-            {/* Detailed Breakdown */}
             <div className="breakdown-section card-glass">
-                <h3>Detailed Breakdown</h3>
+                <h3>Detailed Breakdown — {rangeLabel}</h3>
                 <div className="breakdown-table">
                     <div className="table-header">
-                        <span>Appliance</span>
-                        <span>This Month</span>
-                        <span>Last Month</span>
+                        <span>Device</span>
+                        <span>Energy / Cost</span>
+                        <span>Peak share</span>
                         <span>Change</span>
                     </div>
-                    {equipmentComparison.map((item, index) => {
-                        const change = ((item.thisMonth - item.lastMonth) / item.lastMonth * 100).toFixed(1);
-                        const isIncrease = item.thisMonth > item.lastMonth;
-                        return (
-                            <div key={index} className="table-row">
-                                <span className="appliance-name">{item.appliance}</span>
-                                <span className="value">₹{item.thisMonth}</span>
-                                <strong className="text-secondary">{equipmentComparison.find(a => !!a.lastMonth)?.lastMonth || 45} kWh</strong>
-                                <span className={`change ${isIncrease ? 'text-danger' : 'text-success'}`}>
-                                    {isIncrease ? '+' : ''}{change}%
-                                </span>
-                            </div>
-                        );
-                    })}
+                    {(showAll ? devices : devices.slice(0, 15)).map((d) => (
+                        <div key={d.id} className="table-row">
+                            <span className="appliance-name">{d.name}<br /><small className="text-secondary">{d.zone} · {num(d.hours)} h on</small></span>
+                            <span className="value">{num(d.kwh)} kWh · {inr(d.cost)}</span>
+                            <strong className="text-secondary">{d.peakSharePct}%</strong>
+                            <span className={`change ${d.changePct > 0 ? 'text-danger' : 'text-success'}`}>{pct(d.changePct)}</span>
+                        </div>
+                    ))}
                 </div>
+                {devices.length > 15 && (
+                    <button className="btn btn-secondary" style={{ marginTop: 12 }} onClick={() => setShowAll((v) => !v)}>
+                        {showAll ? 'Show top 15' : `Show all ${devices.length} devices`}
+                    </button>
+                )}
             </div>
         </div>
     );

@@ -1,0 +1,11 @@
+**/node_modules
+**/dist
+**/.env
+.git
+flutter
+**/*.log
+backend/out.txt
+backend/error.txt
+backend/import_error.txt
+output.json
+nodered/docker/.flows.json.backup

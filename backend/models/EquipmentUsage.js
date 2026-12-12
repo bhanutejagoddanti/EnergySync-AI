@@ -26,7 +26,17 @@ const equipmentUsageSchema = new mongoose.Schema({
     cost: {
         type: Number,
         default: 0 // In currency
+    },
+    source: {
+        type: String,
+        enum: ['live', 'seed'],
+        default: 'live'
     }
 }, { timestamps: true });
+
+equipmentUsageSchema.index({ equipmentId: 1, startTime: 1 });
+equipmentUsageSchema.index({ startTime: 1 });
+// fast lookup of a device's open (running) session
+equipmentUsageSchema.index({ equipmentId: 1, endTime: 1 }, { partialFilterExpression: { endTime: null } });
 
 module.exports = mongoose.model('EquipmentUsage', equipmentUsageSchema);

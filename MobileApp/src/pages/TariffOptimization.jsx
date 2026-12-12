@@ -1,4 +1,6 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useContext } from 'react';
+import { EnergyContext } from '../context/EnergyContext';
+import { api } from '../api';
 import {
     TrendingDown,
     Clock,
@@ -31,114 +33,111 @@ import {
 } from 'recharts';
 import './TariffOptimization.css';
 
+const fmtTime = (d) => new Date(d).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+
 const TariffOptimization = () => {
+    const { refresh, load } = useContext(EnergyContext);
+    const [limitInput, setLimitInput] = useState('');
+    const [balanceMsg, setBalanceMsg] = useState('');
     const [currentTime, setCurrentTime] = useState(new Date());
-    const [scheduledItems, setScheduledItems] = useState([]);
     const [showSuccess, setShowSuccess] = useState(null);
     const [recommendations, setRecommendations] = useState([]);
     const [savingsHistory, setSavingsHistory] = useState([]);
     const [allEquipment, setAllEquipment] = useState([]);
+    const [tariff, setTariff] = useState(null);
+    const [settings, setSettings] = useState(null);
+    const [log, setLog] = useState([]);
     const [aiAdvice, setAiAdvice] = useState(null);
     const [loadingAdvice, setLoadingAdvice] = useState(false);
     const [loading, setLoading] = useState(true);
+    const [busy, setBusy] = useState(false);
 
     useEffect(() => {
         const timer = setInterval(() => setCurrentTime(new Date()), 60000);
         return () => clearInterval(timer);
     }, []);
 
-    useEffect(() => {
-        const fetchData = async () => {
-            try {
-                const [recRes, savRes, eqRes] = await Promise.all([
-                    fetch(`${import.meta.env.VITE_BACKEND_URL}/api/equipment/optimization/recommendations`),
-                    fetch(`${import.meta.env.VITE_BACKEND_URL}/api/equipment/optimization/savings`),
-                    fetch(`${import.meta.env.VITE_BACKEND_URL}/api/equipment`)
-                ]);
-
-                if (recRes.ok && savRes.ok && eqRes.ok) {
-                    const recData = await recRes.json();
-                    const savData = await savRes.json();
-                    const eqData = await eqRes.json();
-                    setRecommendations(recData);
-                    setSavingsHistory(savData);
-                    setAllEquipment(eqData);
-                }
-            } catch (error) {
-                console.error("Error fetching optimization data:", error);
-            } finally {
-                setLoading(false);
-            }
-        };
-
-        fetchData();
-        const interval = setInterval(fetchData, 30000);
-        return () => clearInterval(interval);
+    const fetchData = useCallback(async () => {
+        try {
+            const [rec, sav, eq, tf, st, lg] = await Promise.all([
+                api('/optimizer/recommendations'), api('/equipment/optimization/savings'), api('/equipment'),
+                api('/analytics/tariff'), api('/optimizer/settings'), api('/optimizer/log?limit=15'),
+            ]);
+            setRecommendations(rec); setSavingsHistory(sav); setAllEquipment(eq); setTariff(tf); setSettings(st); setLog(lg);
+        } catch (error) {
+            console.error('Error fetching optimization data:', error);
+        } finally {
+            setLoading(false);
+        }
     }, []);
 
+    useEffect(() => {
+        const first = setTimeout(fetchData, 0);
+        const interval = setInterval(fetchData, 30000);
+        return () => { clearTimeout(first); clearInterval(interval); };
+    }, [fetchData]);
+
     const generateAiAdvice = async () => {
-        if (!allEquipment.length) return;
         setLoadingAdvice(true);
+        try { setAiAdvice((await api('/ai/advice', { method: 'POST', body: {} })).text); } catch (error) { console.error('Error fetching AI advice:', error); }
+        finally { setLoadingAdvice(false); }
+    };
+
+    const tariffData = (tariff?.hourly || []).map((b) => ({
+        hour: `${String(b.hour).padStart(2, '0')}:00`, rate: b.rate, type: b.label, color: b.color,
+    }));
+    const currentTariff = tariffData[currentTime.getHours()] || { hour: '', rate: 0, type: '…', color: 'gray' };
+
+    const scheduledItems = recommendations.filter((r) => r.applied).map((r) => r.id);
+
+    const handleSchedule = async (id) => {
         try {
-            const res = await fetch(`${import.meta.env.VITE_BACKEND_URL}/api/ai/advice`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ equipment: allEquipment })
-            });
-            if (res.ok) {
-                const data = await res.json();
-                setAiAdvice(data.text);
-            }
+            await api(`/optimizer/apply/${id}`, { method: 'POST' });
+            setShowSuccess(id);
+            setTimeout(() => setShowSuccess(null), 3000);
+            await Promise.all([fetchData(), refresh()]);
         } catch (error) {
-            console.error("Error fetching AI advice:", error);
-        } finally {
-            setLoadingAdvice(false);
+            alert(error.message);
         }
     };
 
-    const tariffData = [
-        { hour: '00:00', rate: 3.5, type: 'Off-Peak', color: 'hsl(142, 71%, 45%)' },
-        { hour: '06:00', rate: 5.2, type: 'Normal', color: 'hsl(45, 93%, 58%)' },
-        { hour: '09:00', rate: 8.5, type: 'Peak', color: 'hsl(0, 84%, 60%)' },
-        { hour: '12:00', rate: 7.2, type: 'Peak', color: 'hsl(0, 84%, 60%)' },
-        { hour: '15:00', rate: 5.8, type: 'Normal', color: 'hsl(45, 93%, 58%)' },
-        { hour: '18:00', rate: 9.2, type: 'Peak', color: 'hsl(0, 84%, 60%)' },
-        { hour: '21:00', rate: 6.5, type: 'Normal', color: 'hsl(45, 93%, 58%)' },
-        { hour: '23:00', rate: 4.0, type: 'Off-Peak', color: 'hsl(142, 71%, 45%)' },
-    ];
-
-    const getCurrentTariff = () => {
-        const hour = currentTime.getHours();
-        const found = [...tariffData].reverse().find(t => parseInt(t.hour) <= hour);
-        return found || tariffData[0];
+    const applyAll = async () => {
+        setBusy(true);
+        try { await api('/optimizer/apply-all', { method: 'POST', body: {} }); await Promise.all([fetchData(), refresh()]); } catch (e) { alert(e.message); }
+        setBusy(false);
     };
 
-    const currentTariff = getCurrentTariff();
-
-    const handleSchedule = async (id, recommendedTime) => {
+    const toggleAutopilot = async () => {
         try {
-            const response = await fetch(`${import.meta.env.VITE_BACKEND_URL}/api/equipment/${id}`, {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    schedule: {
-                        enabled: true,
-                        time: recommendedTime || "22:00"
-                    }
-                })
-            });
-
-            if (response.ok) {
-                setScheduledItems([...scheduledItems, id]);
-                setShowSuccess(id);
-                setTimeout(() => setShowSuccess(null), 3000);
-            }
-        } catch (error) {
-            console.error("Error persisting schedule:", error);
-        }
+            const s = await api('/optimizer/settings', { method: 'PUT', body: { autoOptimize: !settings?.autoOptimize } });
+            setSettings(s);
+            fetchData();
+        } catch (e) { alert(e.message); }
     };
 
-    const totalPotentialSavings = recommendations.reduce((sum, rec) => sum + rec.savings, 0);
+    const saveLimit = async () => {
+        const v = Number(limitInput);
+        if (!(v >= 0 && v <= 100)) return alert('Enter a load limit between 0 and 100 kW (0 disables it)');
+        try {
+            const s = await api('/optimizer/settings', { method: 'PUT', body: { maxLoadKw: v } });
+            setSettings(s); setLimitInput('');
+            await Promise.all([fetchData(), refresh()]);
+        } catch (e) { alert(e.message); }
+    };
+
+    const balanceNow = async () => {
+        try {
+            const r = await api('/optimizer/balance', { method: 'POST', body: {} });
+            setBalanceMsg(r.actions.length ? `Load ${r.before} → ${r.after} kW: ${r.actions.map((a) => `${a.device} ${a.action}`).join(', ')}` : `Load ${r.after} kW is already within the ${r.limitKw} kW limit`);
+            setTimeout(() => setBalanceMsg(''), 8000);
+            await Promise.all([fetchData(), refresh()]);
+        } catch (e) { alert(e.message); }
+    };
+
+    const loadPct = Math.min(100, load?.utilisationPct || 0);
+    const loadColor = loadPct >= 100 ? 'var(--danger)' : loadPct >= 80 ? 'var(--warning)' : 'var(--success)';
+
+    const totalPotentialSavings = Math.round(recommendations.filter((r) => !r.applied).reduce((sum, rec) => sum + rec.savings, 0));
 
     if (loading) return <div className="loading-container">Analyzing usage patterns...</div>;
 
@@ -171,17 +170,17 @@ const TariffOptimization = () => {
                     </div>
                     <div className="summary-amount">
                         <span className="currency">₹</span>
-                        <span className="amount">{(totalPotentialSavings * 30).toLocaleString()}</span>
+                        <span className="amount">{totalPotentialSavings.toLocaleString('en-IN')}</span>
                         <span className="period">/month</span>
                     </div>
                     <div className="summary-breakdown">
                         <div className="breakdown-item">
                             <span className="breakdown-label">Daily Savings</span>
-                            <span className="breakdown-value text-success">₹{totalPotentialSavings}</span>
+                            <span className="breakdown-value text-success">₹{Math.round(totalPotentialSavings / 30).toLocaleString('en-IN')}</span>
                         </div>
                         <div className="breakdown-item">
                             <span className="breakdown-label">Yearly Projection</span>
-                            <span className="breakdown-value text-success">₹{(totalPotentialSavings * 365).toLocaleString()}</span>
+                            <span className="breakdown-value text-success">₹{(totalPotentialSavings * 12).toLocaleString('en-IN')}</span>
                         </div>
                     </div>
                 </div>
@@ -278,6 +277,32 @@ const TariffOptimization = () => {
             </div>
 
             {/* Recommendations */}
+            {/* Load management */}
+            <div className="device-inventory-section card-glass">
+                <div className="section-header">
+                    <div>
+                        <h3><Activity size={18} /> Load Management</h3>
+                        <p className="text-secondary">With Autopilot on, when total load goes over the limit EnergiSync defers flexible loads, turns down heavy devices, then switches off non-essential devices. Essential and safety devices are never touched.</p>
+                    </div>
+                    <span className={`badge ${load?.overloaded ? 'badge-warning' : 'badge-success'}`}>{load?.overloaded ? 'Over limit' : 'Within limit'}</span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: 12, flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: 32, fontWeight: 700 }}>{load?.kw ?? '—'} kW</span>
+                    <span className="text-secondary">of {settings?.maxLoadKw || '∞'} kW limit · heaviest: {load?.heaviest?.map((h) => `${h.name} (${h.watts} W)`).join(', ') || 'none'}</span>
+                </div>
+                <div style={{ height: 10, borderRadius: 6, background: 'var(--bg-tertiary)', overflow: 'hidden', margin: '12px 0 16px' }}>
+                    <div style={{ width: `${loadPct}%`, height: '100%', background: loadColor, transition: 'width .6s ease' }} />
+                </div>
+                <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+                    <input type="number" min="0" max="100" step="0.5" placeholder={`Limit (kW) — now ${settings?.maxLoadKw ?? ''}`} value={limitInput} onChange={(e) => setLimitInput(e.target.value)}
+                        style={{ padding: '10px 12px', borderRadius: 10, border: '1px solid var(--border-color)', background: 'var(--bg-secondary)', color: 'var(--text-primary)', width: 210 }} />
+                    <button className="btn btn-secondary" onClick={saveLimit} disabled={limitInput === ''}>Set limit</button>
+                    <button className="btn btn-primary" onClick={balanceNow}><Zap size={16} /> Balance load now</button>
+                    <button className={`btn ${settings?.autoOptimize ? 'btn-success' : 'btn-secondary'}`} onClick={toggleAutopilot} disabled={!settings}><Sparkles size={16} /> Autopilot: {settings?.autoOptimize ? 'ON' : 'OFF'}</button>
+                </div>
+                {balanceMsg && <p className="text-success" style={{ marginTop: 12 }}>{balanceMsg}</p>}
+            </div>
+
             <div className="recommendations-section">
                 <div className="section-header">
                     <div>
@@ -286,15 +311,15 @@ const TariffOptimization = () => {
                     </div>
                     <button
                         className="btn btn-primary"
-                        onClick={() => {
-                            recommendations.forEach(r => {
-                                if (!scheduledItems.includes(r.id)) handleSchedule(r.id, r.recommendedTime);
-                            });
-                        }}
-                        disabled={scheduledItems.length === recommendations.length || recommendations.length === 0}
+                        onClick={applyAll}
+                        disabled={busy || scheduledItems.length === recommendations.length || recommendations.length === 0}
                     >
                         <CheckCircle size={18} />
-                        Apply All Optimizations
+                        {busy ? 'Applying…' : 'Apply All Optimizations'}
+                    </button>
+                    <button className={`btn ${settings?.autoOptimize ? 'btn-success' : 'btn-secondary'}`} onClick={toggleAutopilot} disabled={!settings} title="Automatically defer flexible loads and enforce AC comfort setpoint during peak hours">
+                        <Sparkles size={18} />
+                        Autopilot: {settings?.autoOptimize ? 'ON' : 'OFF'}
                     </button>
                 </div>
 
@@ -327,7 +352,7 @@ const TariffOptimization = () => {
 
                                     <div className="arrow-container">
                                         <ArrowRight size={20} className="arrow-icon" />
-                                        <div className="savings-label">SAVE ₹{rec.savings}</div>
+                                        <div className="savings-label">SAVE ₹{Math.round(rec.savings)}/mo</div>
                                     </div>
 
                                     <div className="time-block suggested">
@@ -342,7 +367,7 @@ const TariffOptimization = () => {
                                 <div className="recommendation-footer">
                                     <div className="savings-info">
                                         <Info size={14} />
-                                        <span>Estimated Monthly: ₹{(rec.savings * 30).toFixed(0)} saved</span>
+                                        <span>{rec.title} · ₹{Math.round(rec.savings).toLocaleString('en-IN')}/month</span>
                                     </div>
                                     <div className="recommendation-actions">
                                         {!scheduledItems.includes(rec.id) ? (
@@ -351,7 +376,7 @@ const TariffOptimization = () => {
                                                 onClick={() => handleSchedule(rec.id, rec.recommendedTime)}
                                             >
                                                 <Calendar size={14} />
-                                                Schedule Shift
+                                                {rec.actionLabel || 'Apply'}
                                             </button>
                                         ) : (
                                             <button className="btn-ghost" disabled>
@@ -410,7 +435,7 @@ const TariffOptimization = () => {
             <div className="device-inventory-section card-glass">
                 <div className="section-header">
                     <h3><LayoutGrid size={18} /> Device Energy Inventory</h3>
-                    <span className="badge badge-primary">{allEquipment.length} Devices Registered</span>
+                    <span className="badge badge-primary">Top {Math.min(15, allEquipment.filter((e) => e.status).length)} running of {allEquipment.length} devices</span>
                 </div>
                 <div className="table-responsive">
                     <table className="device-table">
@@ -426,7 +451,7 @@ const TariffOptimization = () => {
                             </tr>
                         </thead>
                         <tbody>
-                            {allEquipment.map(eq => (
+                            {allEquipment.filter((e) => e.status).sort((a, b) => (b.currentWatts ?? b.power) - (a.currentWatts ?? a.power)).slice(0, 15).map(eq => (
                                 <tr key={eq.id}>
                                     <td>
                                         <div className="device-cell">
@@ -441,10 +466,7 @@ const TariffOptimization = () => {
                                         <div className="value-cell">
                                             {eq.status ? (
                                                 <span className="text-primary font-bold">
-                                                    {eq.value}
-                                                    {eq.type === 'Cooling' ? '°C' :
-                                                        eq.type === 'Lighting' ? '%' :
-                                                            eq.type === 'Ventilation' ? ' (Lvl)' : ''}
+                                                    {eq.unit ? `${eq.value}${eq.unit === 'Level' ? ' (Lvl)' : eq.unit}` : 'On'}
                                                 </span>
                                             ) : (
                                                 <span className="text-tertiary">--</span>
@@ -458,7 +480,7 @@ const TariffOptimization = () => {
                                         </div>
                                     </td>
                                     <td className="font-mono">
-                                        ₹{((eq.power / 1000) * currentTariff.rate).toFixed(2)}
+                                        ₹{(((eq.currentWatts ?? eq.power) / 1000) * currentTariff.rate).toFixed(2)}
                                     </td>
                                 </tr>
                             ))}
@@ -467,13 +489,41 @@ const TariffOptimization = () => {
                 </div>
             </div>
 
+            {/* Automation activity log */}
+            <div className="device-inventory-section card-glass">
+                <div className="section-header">
+                    <h3><Activity size={18} /> Automation Activity</h3>
+                    <span className="badge badge-primary">AI · Optimizer · Scheduler</span>
+                </div>
+                {log.length === 0 ? (
+                    <p className="text-secondary">No automated actions yet. Apply a recommendation, enable Autopilot or ask the AI assistant to control a device.</p>
+                ) : (
+                    <div className="table-responsive">
+                        <table className="device-table">
+                            <thead><tr><th>When</th><th>Source</th><th>Device</th><th>Action</th><th>Est. saving</th></tr></thead>
+                            <tbody>
+                                {log.map((l) => (
+                                    <tr key={l._id}>
+                                        <td className="text-secondary">{fmtTime(l.createdAt)}</td>
+                                        <td><span className="type-pill">{l.source}</span></td>
+                                        <td>{l.equipmentName}</td>
+                                        <td>{l.detail}</td>
+                                        <td className="font-mono">{l.estimatedSavings ? `₹${l.estimatedSavings}` : '—'}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                )}
+            </div>
+
             {/* Info Banner */}
             <div className="info-banner card-glass">
                 <AlertCircle size={24} className="text-primary" />
                 <div className="info-content">
                     <h4>AI Optimization Engine</h4>
                     <p>
-                        Your smart home profile is being analyzed in real-time. By shifting high-power loads to off-peak windows (22:00 - 05:00),
+                        Your smart home profile is being analyzed in real-time. By shifting high-power loads to off-peak windows (22:00 - 06:00),
                         you can reduce your carbon footprint while significantly lowering your monthly bill.
                     </p>
                 </div>

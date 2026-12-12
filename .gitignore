@@ -165,3 +165,8 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Node-RED container runtime files
+nodered/docker/.flows.json.backup
+nodered/docker/flows_cred.json
+nodered/docker/.config*

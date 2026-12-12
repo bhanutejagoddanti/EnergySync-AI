@@ -8,14 +8,15 @@ import {
     Receipt,
     ArrowLeftRight,
     Settings,
-    Bolt
+    Bolt,
+    Building2
 } from 'lucide-react';
 import './Sidebar.css';
 
 const Sidebar = () => {
     const navItems = [
         { path: '/', icon: LayoutDashboard, label: 'Dashboard' },
-        { path: '/equipment', icon: Zap, label: 'Equipment' },
+        { path: '/equipment', icon: Building2, label: 'Campus Devices' },
         { path: '/tariff', icon: TrendingDown, label: 'Tariff Optimizer' },
         { path: '/insights', icon: BarChart3, label: 'Energy Insights' },
         { path: '/carbon', icon: Leaf, label: 'Carbon Footprint' },

@@ -1,0 +1,30 @@
+# EnergiSync — one container runs every server:
+#   docker compose up --build -d
+#
+# Database: MongoDB Atlas — MONGO_URI (plus Gemini keys, MQTT broker) is read from backend/.env.
+# To (re)seed Atlas from inside the container:
+#   docker compose exec energisync sh -c "cd /app/backend && npm run seed:campus && npm run seed"
+#
+# One port, nginx reverse proxy inside the container:
+#   Website   → http://localhost:8080/
+#   API       → http://localhost:8080/api/
+#   Node-RED  → http://localhost:8080/nodered/   (campus simulator)
+#   Node-RED data (flows, context) lives in the energisync-data volume.
+services:
+  energisync:
+    build: .
+    image: energisync
+    container_name: energisync
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    env_file:
+      - path: backend/.env      # MONGO_URI (Atlas), Gemini keys, MQTT broker
+        required: true
+    environment:
+      TZ: Asia/Kolkata
+    volumes:
+      - energisync-data:/data
+
+volumes:
+  energisync-data:

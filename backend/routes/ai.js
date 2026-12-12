@@ -1,9 +1,9 @@
-const express = require('express');
-const router = express.Router();
-const { chat, insight, advice } = require('../controllers/aiController');
+const router = require('express').Router();
+const { ah } = require('../middleware/http');
+const c = require('../controllers/aiController');
 
-router.post('/chat', chat);
-router.post('/advice', advice);
-router.get('/insight', insight);
+router.post('/chat', ah(c.chat));
+router.get('/insight', ah(c.insight));
+router.post('/advice', ah(c.advice));
 
 module.exports = router;

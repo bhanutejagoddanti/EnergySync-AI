@@ -1,16 +1,19 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
 import Sidebar from './components/Sidebar';
-import Dashboard from './pages/Dashboard';
-import EquipmentControl from './pages/EquipmentControl'; // Changed from ApplianceControl
-import TariffOptimization from './pages/TariffOptimization';
-import EnergyInsights from './pages/EnergyInsights';
-import CarbonFootprint from './pages/CarbonFootprint';
-import Billing from './pages/Billing';
-import EnergyTrade from './pages/EnergyTrade';
-import Settings from './pages/Settings';
 import AIAssistantWidget from './components/AIAssistantWidget';
 import { EnergyProvider } from './context/EnergyContext';
 import './App.css';
+
+// Route-level code splitting keeps the first load small
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const EquipmentControl = lazy(() => import('./pages/EquipmentControl'));
+const TariffOptimization = lazy(() => import('./pages/TariffOptimization'));
+const EnergyInsights = lazy(() => import('./pages/EnergyInsights'));
+const CarbonFootprint = lazy(() => import('./pages/CarbonFootprint'));
+const Billing = lazy(() => import('./pages/Billing'));
+const EnergyTrade = lazy(() => import('./pages/EnergyTrade'));
+const Settings = lazy(() => import('./pages/Settings'));
 
 function App() {
   return (
@@ -19,16 +22,18 @@ function App() {
         <div className="app-container">
           <Sidebar />
           <main className="main-content">
-            <Routes>
-              <Route path="/" element={<Dashboard />} />
-              <Route path="/equipment" element={<EquipmentControl />} /> {/* Changed from /appliances */}
-              <Route path="/tariff" element={<TariffOptimization />} />
-              <Route path="/insights" element={<EnergyInsights />} />
-              <Route path="/carbon" element={<CarbonFootprint />} />
-              <Route path="/billing" element={<Billing />} />
-              <Route path="/trading" element={<EnergyTrade />} />
-              <Route path="/settings" element={<Settings />} />
-            </Routes>
+            <Suspense fallback={<div className="loading-container">Loading…</div>}>
+              <Routes>
+                <Route path="/" element={<Dashboard />} />
+                <Route path="/equipment" element={<EquipmentControl />} />
+                <Route path="/tariff" element={<TariffOptimization />} />
+                <Route path="/insights" element={<EnergyInsights />} />
+                <Route path="/carbon" element={<CarbonFootprint />} />
+                <Route path="/billing" element={<Billing />} />
+                <Route path="/trading" element={<EnergyTrade />} />
+                <Route path="/settings" element={<Settings />} />
+              </Routes>
+            </Suspense>
           </main>
           <AIAssistantWidget />
         </div>

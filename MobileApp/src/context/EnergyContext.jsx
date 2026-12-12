@@ -1,293 +1,181 @@
-import { createContext, useState, useEffect } from 'react';
+import { createContext, useState, useEffect, useCallback, useRef } from 'react';
 import mqttClient from '../mqttService';
+import { api } from '../api';
 
+// eslint-disable-next-line react-refresh/only-export-components
 export const EnergyContext = createContext();
 
+const EQUIPMENT_POLL_MS = 6000;
+const ANALYTICS_POLL_MS = 60000;
+
 export const EnergyProvider = ({ children }) => {
-    // Global State
-    const [currentPower, setCurrentPower] = useState(0); // Live total kW
     const [equipmentList, setEquipmentInternal] = useState([]);
-    const [billingSummary, setBillingSummary] = useState({
-        month: '',
-        grandTotalEnergy: 0,
-        grandTotalCost: 0,
-        summaryByEquipment: []
-    });
+    const [summary, setSummary] = useState(null);
+    const [billingSummary, setBillingSummary] = useState({ month: '', grandTotalEnergy: 0, grandTotalCost: 0, projectedBill: 0, summaryByEquipment: [] });
     const [energyHistory, setEnergyHistory] = useState([]);
     const [zones, setZones] = useState([]);
+    const [carbonData, setCarbonData] = useState({ totalEnergy: 0, totalEmissions: 0, co2Saved: 0, treesEquivalent: 0, byDevice: [], trend: [] });
+    const [backendOnline, setBackendOnline] = useState(true);
+    const [load, setLoad] = useState(null); // { kw, limitKw, overloaded, utilisationPct, heaviest, autopilot }
+    const [mqttPowerKw, setMqttPowerKw] = useState(null); // null = no fresh meter telemetry
+    const mqttStale = useRef(null);
 
-    // Carbon analytics state (from aggregation pipeline)
-    const [carbonData, setCarbonData] = useState({
-        totalEnergy: 0,
-        totalEmissions: 0,
-        co2Saved: 0,
-        treesEquivalent: 0,
-        byDevice: []
-    });
-    const [monthlyTrend, setMonthlyTrend] = useState([]);
-
-    // Fetch equipment from backend
-    const fetchEquipment = async () => {
+    // ── Fetchers ───────────────────────────────────────────────────────────
+    const fetchEquipment = useCallback(async () => {
         try {
-            const res = await fetch(`${import.meta.env.VITE_BACKEND_URL}/api/equipment`);
-            if (res.ok) {
-                const data = await res.json();
-                setEquipmentInternal(data);
-            }
-        } catch (error) {
-            console.error("Error fetching equipment:", error);
+            const [eq, ld] = await Promise.all([api('/equipment'), api('/optimizer/load').catch(() => null)]);
+            setEquipmentInternal(eq);
+            if (ld) setLoad(ld);
+            setBackendOnline(true);
+        } catch (e) {
+            setBackendOnline(false);
+            console.error('Error fetching equipment:', e.message);
         }
-    };
+    }, []);
 
-
-    // Fetch monthly billing summary from backend
-    const fetchBillingSummary = async () => {
+    const fetchAnalytics = useCallback(async () => {
         try {
-            const res = await fetch(`${import.meta.env.VITE_BACKEND_URL}/api/equipment/usage/monthly`);
-            if (res.ok) {
-                const data = await res.json();
-                setBillingSummary({
-                    ...data,
-                    grandTotalCost: parseFloat(data.grandTotalCost).toFixed(2),
-                    grandTotalEnergy: parseFloat(data.grandTotalEnergy).toFixed(4)
+            const [s, b, c] = await Promise.all([api('/analytics/summary?range=30d'), api('/equipment/usage/monthly'), api('/analytics/carbon-stats')]);
+            setSummary(s);
+            setBillingSummary(b);
+            setCarbonData(c);
+        } catch (e) {
+            console.error('Error fetching analytics:', e.message);
+        }
+    }, []);
+
+    const fetchZones = useCallback(async () => {
+        try { setZones(await api('/zones')); } catch (e) { console.error('Error fetching zones:', e.message); }
+    }, []);
+
+    const refresh = useCallback(() => Promise.all([fetchEquipment(), fetchAnalytics()]), [fetchEquipment, fetchAnalytics]);
+
+    useEffect(() => {
+        const first = setTimeout(() => { refresh(); fetchZones(); }, 0);
+        const eqTimer = setInterval(fetchEquipment, EQUIPMENT_POLL_MS);
+        const anTimer = setInterval(fetchAnalytics, ANALYTICS_POLL_MS);
+        return () => { clearTimeout(first); clearInterval(eqTimer); clearInterval(anTimer); };
+    }, [refresh, fetchZones, fetchEquipment, fetchAnalytics]);
+
+    // ── Live power (server-computed per-device draw, overridden by MQTT meter if present) ──
+    const computedKw = equipmentList.reduce((s, e) => s + (e.currentWatts ?? (e.status ? e.power : 0)), 0) / 1000;
+    const liveKw = mqttPowerKw !== null ? mqttPowerKw : computedKw;
+
+    useEffect(() => {
+        const tick = () => {
+            const now = new Date();
+            const time = now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+            setEnergyHistory((prev) => [...prev.slice(-29), { time, consumption: Number(liveKw.toFixed(3)) }]);
+        };
+        const first = setTimeout(tick, 0);
+        const t = setInterval(tick, 5000);
+        return () => { clearTimeout(first); clearInterval(t); };
+    }, [liveKw]);
+
+    useEffect(() => {
+        const handle = (topic, message) => {
+            try {
+                if (!topic.includes('meter') && !topic.includes('equipment')) return;
+                const data = JSON.parse(message.toString());
+                const p = parseFloat(data.power);
+                if (!Number.isNaN(p)) {
+                    setMqttPowerKw(p > 100 ? p / 1000 : p);
+                    clearTimeout(mqttStale.current);
+                    mqttStale.current = setTimeout(() => setMqttPowerKw(null), 15000); // fall back if the meter goes quiet
+                }
+            } catch { /* ignore malformed telemetry */ }
+        };
+        mqttClient.on('message', handle);
+        return () => mqttClient.off('message', handle);
+    }, []);
+
+    // ── Mutations ─────────────────────────────────────────────────────────
+    const updateDevice = useCallback(async (id, changes) => {
+        setEquipmentInternal((prev) => prev.map((e) => (e.id === id ? { ...e, ...changes } : e)));
+        try {
+            const updated = await api(`/equipment/${id}`, { method: 'PUT', body: changes });
+            setEquipmentInternal((prev) => prev.map((e) => (e.id === id ? updated : e)));
+            return updated;
+        } catch (e) {
+            console.error('Error updating equipment:', e.message);
+            fetchEquipment();
+            throw e;
+        }
+    }, [fetchEquipment]);
+
+    // Backwards-compatible setter used by pages: diffs and syncs changed devices
+    const setEquipment = (newOrFn) => {
+        setEquipmentInternal((prev) => {
+            const next = typeof newOrFn === 'function' ? newOrFn(prev) : newOrFn;
+            next.forEach((n) => {
+                const p = prev.find((x) => x.id === n.id);
+                if (!p || p === n) return;
+                const changes = {};
+                ['status', 'value', 'schedule', 'name', 'zone', 'power', 'type'].forEach((k) => {
+                    if (JSON.stringify(p[k]) !== JSON.stringify(n[k])) changes[k] = n[k];
                 });
-            }
-        } catch (error) {
-            console.error("Error fetching billing summary:", error);
-        }
-    };
-
-    // Fetch zones from backend
-    const fetchZones = async () => {
-        try {
-            const res = await fetch(`${import.meta.env.VITE_BACKEND_URL}/api/zones`);
-            if (res.ok) {
-                const data = await res.json();
-                setZones(data);
-            }
-        } catch (error) {
-            console.error("Error fetching zones:", error);
-        }
-    };
-
-    // Fetch aggregated carbon footprint stats from backend
-    const fetchCarbonStats = async () => {
-        try {
-            const res = await fetch(`${import.meta.env.VITE_BACKEND_URL}/api/analytics/carbon-stats`);
-            if (res.ok) {
-                const data = await res.json();
-                setCarbonData(data);
-            }
-        } catch (error) {
-            console.error('Error fetching carbon stats:', error);
-        }
-    };
-
-    // Fetch last-6-months trend for AreaChart
-    const fetchMonthlyTrend = async () => {
-        try {
-            const res = await fetch(`${import.meta.env.VITE_BACKEND_URL}/api/analytics/monthly-trend`);
-            if (res.ok) {
-                const data = await res.json();
-                setMonthlyTrend(data);
-            }
-        } catch (error) {
-            console.error('Error fetching monthly trend:', error);
-        }
-    };
-
-    const addZone = async (zoneData) => {
-        try {
-            const res = await fetch(`${import.meta.env.VITE_BACKEND_URL}/api/zones`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(zoneData)
+                if (Object.keys(changes).length) {
+                    api(`/equipment/${n.id}`, { method: 'PUT', body: changes })
+                        .then((u) => setEquipmentInternal((cur) => cur.map((e) => (e.id === u.id ? u : e))))
+                        .catch((e) => { console.error('Error updating equipment:', e.message); fetchEquipment(); });
+                }
             });
-            if (res.ok) {
-                const newZone = await res.json();
-                setZones(prev => [...prev, newZone]);
-                return newZone;
-            }
-        } catch (error) {
-            console.error("Error adding zone:", error);
-        }
+            return next;
+        });
     };
 
-    const deleteZone = async (id) => {
+    const addEquipment = async (data) => {
         try {
-            const res = await fetch(`${import.meta.env.VITE_BACKEND_URL}/api/zones/${id}`, {
-                method: 'DELETE'
-            });
-            if (res.ok) {
-                setZones(prev => prev.filter(z => z._id !== id));
-            }
-        } catch (error) {
-            console.error("Error deleting zone:", error);
-        }
-    };
-
-    const addEquipment = async (equipmentData) => {
-        try {
-            const res = await fetch(`${import.meta.env.VITE_BACKEND_URL}/api/equipment`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(equipmentData)
-            });
-            if (res.ok) {
-                const newEq = await res.json();
-                setEquipmentInternal(prev => [...prev, newEq]);
-                return newEq;
-            }
-        } catch (error) {
-            console.error("Error adding equipment:", error);
-        }
+            const eq = await api('/equipment', { method: 'POST', body: data });
+            setEquipmentInternal((prev) => [...prev, eq]);
+            return eq;
+        } catch (e) { console.error('Error adding equipment:', e.message); }
     };
 
     const deleteEquipment = async (id) => {
         try {
-            const res = await fetch(`${import.meta.env.VITE_BACKEND_URL}/api/equipment/${id}`, {
-                method: 'DELETE'
-            });
-            if (res.ok) {
-                setEquipmentInternal(prev => prev.filter(eq => eq.id !== id));
-                // Also refetch billing to show updated numbers
-                fetchBillingSummary();
-            }
-        } catch (error) {
-            console.error("Error deleting equipment:", error);
-        }
+            await api(`/equipment/${id}`, { method: 'DELETE' });
+            setEquipmentInternal((prev) => prev.filter((e) => e.id !== id));
+            fetchAnalytics();
+        } catch (e) { console.error('Error deleting equipment:', e.message); }
     };
 
-    // Load data on mount
-    const fetchAppliances = async () => {
+    const addZone = async (zoneData) => {
         try {
-            const res = await fetch(`${import.meta.env.VITE_BACKEND_URL}/api/appliances`);
-            if (res.ok) {
-                const data = await res.json();
-                setAppliancesInternal(data);
-            }
-        } catch (error) {
-            console.error("Error fetching appliances:", error);
-            // Default fallback if backend is unavailable so the UI doesn't crash completely
-            setAppliancesInternal([
-                { id: 1, name: 'Air Conditioner', room: 'Living Room', status: true, power: '1.5', schedule: {} },
-                { id: 2, name: 'Refrigerator', room: 'Kitchen', status: true, power: '0.3', schedule: {} }
-            ]);
-        }
-    };
-    useEffect(() => {
-        fetchEquipment();
-        fetchBillingSummary();
-        fetchZones();
-        fetchCarbonStats();
-        fetchMonthlyTrend();
-
-        // Refresh carbon analytics every 60s
-        const carbonInterval = setInterval(() => {
-            fetchCarbonStats();
-            fetchMonthlyTrend();
-        }, 60000);
-
-        return () => {
-            clearInterval(carbonInterval);
-        };
-    }, []);
-
-    // Wrapper around internal state setter that also syncs to backend
-    const setEquipment = (newEquipmentOrFn) => {
-        setEquipmentInternal(prev => {
-            const nextEquipment = typeof newEquipmentOrFn === 'function'
-                ? newEquipmentOrFn(prev)
-                : newEquipmentOrFn;
-
-            // Sync changed equipment to backend
-            nextEquipment.forEach(nextEq => {
-                const prevEq = prev.find(p => p.id === nextEq.id);
-                if (prevEq && prevEq !== nextEq) {
-                    fetch(`${import.meta.env.VITE_BACKEND_URL}/api/equipment/${nextEq.id}`, {
-                        method: 'PUT',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(nextEq)
-                    }).then(() => {
-                        // Refetch billing whenever equipment is toggled
-                        fetchBillingSummary();
-                    }).catch(error => console.error("Error updating equipment in backend:", error));
-                }
-            });
-
-            return nextEquipment;
-        });
+            const z = await api('/zones', { method: 'POST', body: zoneData });
+            setZones((prev) => [...prev, z]);
+            return z;
+        } catch (e) { console.error('Error adding zone:', e.message); }
     };
 
-    // MQTT: listen for simulator messages
-    useEffect(() => {
-        const handleMqttMessage = (topic, message) => {
-            try {
-                const data = JSON.parse(message.toString());
+    const deleteZone = async (id) => {
+        try {
+            await api(`/zones/${id}`, { method: 'DELETE' });
+            setZones((prev) => prev.filter((z) => z._id !== id));
+        } catch (e) { console.error('Error deleting zone:', e.message); }
+    };
 
-                if (topic.includes('equipment')) {
-                    const power = parseFloat(data.power);
-                    if (!isNaN(power)) {
-                        setCurrentPower(power);
-
-                        const now = new Date();
-                        const timeStr = `${now.getHours()}:${now.getMinutes().toString().padStart(2, '0')}:${now.getSeconds().toString().padStart(2, '0')}`;
-
-                        setEnergyHistory(prev => {
-                            const newData = [...prev.slice(-19), {
-                                time: timeStr,
-                                consumption: power,
-                                cost: (power * 0.8).toFixed(2),
-                                cumulative: power * 0.1
-                            }];
-                            return newData;
-                        });
-                    }
-                }
-            } catch (e) {
-                console.error("MQTT parse err in context:", e);
-            }
-        };
-
-        mqttClient.on('message', handleMqttMessage);
-        return () => mqttClient.off('message', handleMqttMessage);
-    }, []);
-
-    // Simulate background cumulative usage when simulator isn't running
-    useEffect(() => {
-        const interval = setInterval(() => {
-            setCurrentPower(() => {
-                const fluctuation = (Math.random() * 0.4) - 0.2;
-                const activePower = equipmentList
-                    .filter(a => a.status)
-                    .reduce((sum, a) => sum + parseFloat(a.power), 0);
-
-                return Math.max(0, activePower + fluctuation);
-            });
-        }, 3000);
-        return () => clearInterval(interval);
-    }, [equipmentList]);
-
-    // Context value — everything components need
     const value = {
-        currentPower: currentPower.toFixed(2),
+        currentPower: liveKw.toFixed(2),
+        currentPowerKw: liveKw,
         equipmentList,
         setEquipment,
+        updateDevice,
         addEquipment,
         deleteEquipment,
         energyHistory,
         billingSummary,
+        summary,
         zones,
         addZone,
         deleteZone,
         carbonData,
-        monthlyTrend
+        monthlyTrend: carbonData.trend || [],
+        backendOnline,
+        load,
+        refresh,
+        refreshEquipment: fetchEquipment,
     };
 
-    return (
-        <EnergyContext.Provider value={value}>
-            {children}
-        </EnergyContext.Provider>
-    );
+    return <EnergyContext.Provider value={value}>{children}</EnergyContext.Provider>;
 };
-
